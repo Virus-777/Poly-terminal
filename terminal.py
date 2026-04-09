@@ -16,27 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
+import socket
 import sys
 import time
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
-
-from dotenv import load_dotenv
-
-load_dotenv()
-
-# ── Optional trading client ──────────────────────────────────────────────────────
-try:
-    from py_clob_client.client import ClobClient
-    from py_clob_client.clob_types import (
-        MarketOrderArgs, OpenOrderParams, OrderArgs, OrderType,
-    )
-    from py_clob_client.order_builder.constants import BUY as _BUY, SELL as _SELL
-    CLOB_OK = True
-except ImportError:
-    CLOB_OK = False
 
 import httpx
 import websockets
@@ -47,278 +31,30 @@ from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
 from textual.widgets import Button, DataTable, Input, Label, RichLog, Select, Static
 
-# ── Config ────────────────────────────────────────────────────────────────────────
-PRIVATE_KEY  = os.getenv("PRIVATE_KEY", "")
-WALLET_ADDR  = os.getenv("WALLET_ADDRESS", "")
-FUNDER_ADDR  = os.getenv("FUNDER_ADDRESS", WALLET_ADDR)
-SIG_TYPE     = int(os.getenv("SIG_TYPE", "0"))
-
-CLOB_HOST    = "https://clob.polymarket.com"
-GAMMA_HOST   = "https://gamma-api.polymarket.com"
-DATA_HOST    = "https://data-api.polymarket.com"
-POLY_WS_URL  = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-PYTH_WS_URL  = "wss://hermes.pyth.network/ws"
-PYTH_BTC_ID  = "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43"
-CHAIN_ID     = 137
-
-
-# ── Data models ───────────────────────────────────────────────────────────────────
-@dataclass
-class BtcMarket:
-    slug:         str
-    condition_id: str
-    up_token:     str
-    down_token:   str
-    end_ts:       float
-    up_price:     float = 0.5
-    down_price:   float = 0.5
+from config import (
+    AUTO_SIZE_DEFAULT,
+    CHAIN_ID,
+    CLOB_HOST,
+    CLOB_OK,
+    ClobClient,
+    FUNDER_ADDR,
+    OpenOrderParams,
+    POLY_WS_URL,
+    POLYGON_RPCS,
+    PRIVATE_KEY,
+    PYTH_BTC_ID,
+    SIG_TYPE,
+    STRAT_MOMENTUM_WINDOW,
+    WALLET_ADDR,
+)
+from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_ts_utc, _fmt_usd
+from api import fetch_market, fetch_positions
+from widgets import BtcPriceChart, MarketPanel, OrderBookPanel, PriceBar
+from strategy import StrategyMixin
 
 
-@dataclass
-class Position:
-    label:     str      # "Up" | "Down"
-    size:      float
-    avg_price: float
-    cur_price: float
-
-    @property
-    def pnl(self)     -> float: return self.size * (self.cur_price - self.avg_price)
-    @property
-    def pnl_pct(self) -> float:
-        return ((self.cur_price / self.avg_price) - 1) * 100 if self.avg_price else 0.0
-
-
-@dataclass
-class OpenOrder:
-    order_id:     str
-    label:        str
-    side:         str
-    price:        float
-    original_size: float
-    size_matched: float
-    status:       str
-
-
-# ── Helpers ───────────────────────────────────────────────────────────────────────
-def _window_ts() -> int:
-    return int(time.time() // 300) * 300
-
-
-def _btc_slug(ts: Optional[int] = None) -> str:
-    return f"btc-updown-5m-{ts or _window_ts()}"
-
-
-def _fmt_usd(v: float) -> str:
-    return f"${v:,.2f}"
-
-
-def _fmt_ts_utc(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%H:%M:%S")
-
-
-def _depth_bar(size: float, max_size: float, width: int = 14) -> str:
-    if max_size <= 0:
-        return " " * width
-    n = int(min(size / max_size, 1.0) * width)
-    return "█" * n + "░" * (width - n)
-
-
-def _countdown(end_ts: float) -> Tuple[str, str]:
-    """Returns (bar_str, time_str)."""
-    left = max(0.0, end_ts - time.time())
-    m, s = divmod(int(left), 60)
-    pct   = left / 300.0
-    width = 18
-    filled = int(pct * width)
-    bar = "█" * filled + "░" * (width - filled)
-    return bar, f"{m}:{s:02d}"
-
-
-# ── Network helpers ───────────────────────────────────────────────────────────────
-async def fetch_market(slug: str) -> Optional[BtcMarket]:
-    try:
-        async with httpx.AsyncClient(timeout=6) as c:
-            r = await c.get(f"{GAMMA_HOST}/markets/slug/{slug}")
-            if r.status_code != 200:
-                return None
-            m = r.json()
-            # Gamma API returns these fields as JSON-encoded strings
-            ids_raw    = m.get("clobTokenIds", "[]")
-            prices_raw = m.get("outcomePrices", '["0.5","0.5"]')
-            ids    = json.loads(ids_raw)    if isinstance(ids_raw,    str) else ids_raw
-            prices = json.loads(prices_raw) if isinstance(prices_raw, str) else prices_raw
-            if len(ids) < 2:
-                return None
-            end_ts = datetime.fromisoformat(
-                m["endDate"].replace("Z", "+00:00")
-            ).timestamp()
-            return BtcMarket(
-                slug         = slug,
-                condition_id = m["conditionId"],
-                up_token     = str(ids[0]),
-                down_token   = str(ids[1]),
-                end_ts       = end_ts,
-                up_price     = float(prices[0]),
-                down_price   = float(prices[1]),
-            )
-    except Exception:
-        return None
-
-
-async def fetch_positions(address: str) -> List[Position]:
-    if not address:
-        return []
-    try:
-        async with httpx.AsyncClient(timeout=6) as c:
-            r = await c.get(f"{DATA_HOST}/positions", params={"user": address})
-            if r.status_code != 200:
-                return []
-            positions: List[Position] = []
-            for p in r.json():
-                if "btc-updown-5m" not in p.get("slug", ""):
-                    continue
-                size = float(p.get("size", 0))
-                if size <= 0:
-                    continue
-                avg = float(p.get("avgPrice", 0))
-                cur_val = float(p.get("currentValue", 0))
-                cur_price = cur_val / size if size else avg
-                positions.append(Position(
-                    label     = p.get("outcome", "?"),
-                    size      = size,
-                    avg_price = avg,
-                    cur_price = cur_price,
-                ))
-            return positions
-    except Exception:
-        return []
-
-
-# ── Widgets ───────────────────────────────────────────────────────────────────────
-class PriceBar(Static):
-    """Top bar: live BTC/USD price from Pyth."""
-    btc_price  = reactive(0.0)
-    btc_prev   = reactive(0.0)
-    target_price = reactive(0.0)
-    target_ts    = reactive(0)
-    connected  = reactive(False)
-    poly_conn  = reactive(False)
-
-    def render(self) -> Text:
-        t = Text(overflow="fold")
-        t.append("  BTC/USD  ", style="bold #888888")
-        if self.btc_price:
-            t.append(_fmt_usd(self.btc_price), style="bold cyan")
-            change = self.btc_price - self.btc_prev
-            if change >= 0:
-                t.append(f"  ▲ +{_fmt_usd(change)}", style="bold green")
-            else:
-                t.append(f"  ▼ {_fmt_usd(change)}", style="bold red")
-        else:
-            t.append("  ---", style="dim")
-
-        if self.target_price:
-            t.append("   ")
-            t.append("Target ", style="bold #888888")
-            t.append(_fmt_usd(self.target_price), style="bold yellow")
-
-        t.append("  ")
-        t.append("●", style="bold green" if self.connected else "bold red")
-        t.append(" Pyth")
-        t.append("  ")
-        t.append("●", style="bold green" if self.poly_conn else "bold red")
-        t.append(" Poly")
-        t.append(f"   {datetime.now().strftime('%H:%M:%S')}", style="dim")
-        return t
-
-
-class MarketPanel(Static):
-    """Left top: current market window details."""
-    market: reactive[Optional[BtcMarket]] = reactive(None)
-    _tick: reactive[int] = reactive(0)   # bumped every second to force re-render
-
-    def render(self) -> Text:
-        t = Text(overflow="fold")
-        m = self.market
-        if not m:
-            t.append("  Fetching market…", style="dim")
-            return t
-        bar, cd = _countdown(m.end_ts)
-        # Slug (shortened)
-        slug_short = m.slug.replace("btc-updown-5m-", "")
-        t.append("  btc-updown-5m-", style="dim")
-        t.append(f"{slug_short}\n")
-        t.append("  Ends ")
-        t.append(f"{_fmt_ts_utc(m.end_ts)} UTC", style="yellow")
-        t.append("\n\n")
-        # Countdown
-        remaining = max(0.0, m.end_ts - time.time())
-        color = "green" if remaining > 60 else ("yellow" if remaining > 20 else "red")
-        t.append("  ")
-        t.append(bar, style=color)
-        t.append("  ")
-        t.append(cd, style=color)
-        t.append("\n\n")
-        # Prices
-        up_bar   = _depth_bar(m.up_price, 1.0, 10)
-        down_bar = _depth_bar(m.down_price, 1.0, 10)
-        t.append("  UP  ", style="bold green")
-        t.append(f"{m.up_price:.3f}", style="bold")
-        t.append("  ")
-        t.append(up_bar, style="green")
-        t.append(f"  {m.up_price*100:.1f}%\n", style="green")
-        t.append("  DOWN", style="bold red")
-        t.append(" ")
-        t.append(f"{m.down_price:.3f}", style="bold")
-        t.append("  ")
-        t.append(down_bar, style="red")
-        t.append(f"  {m.down_price*100:.1f}%", style="red")
-        return t
-
-
-class OrderBookPanel(Static):
-    """Right panel: live order book with depth bars."""
-    bids: reactive[List[Tuple[float, float]]] = reactive(list)
-    asks: reactive[List[Tuple[float, float]]] = reactive(list)
-
-    ROWS = 8
-
-    def render(self) -> Text:
-        t = Text(overflow="fold")
-        asks = sorted(self.asks, key=lambda x: x[0])[:self.ROWS]
-        bids = sorted(self.bids, key=lambda x: x[0], reverse=True)[:self.ROWS]
-        all_sizes = [s for _, s in asks + bids]
-        max_sz = max(all_sizes, default=1.0) or 1.0
-
-        # ASKS  (cheapest at bottom, closest to mid)
-        t.append("  ASKS\n", style="bold red")
-        for price, size in reversed(asks):
-            bar = _depth_bar(size, max_sz, 14)
-            t.append(f"  {price:.3f}", style="red")
-            t.append(f"  {size:>8,.1f}  ")
-            t.append(f"{bar}\n", style="red")
-
-        # Spread line
-        if asks and bids:
-            ba = min(p for p, _ in asks)
-            bb = max(p for p, _ in bids)
-            t.append(f"  {'─'*36}  spr {ba-bb:.4f}\n", style="dim")
-        else:
-            t.append(f"  {'─'*42}\n", style="dim")
-
-        # BIDS
-        t.append("  BIDS\n", style="bold green")
-        for price, size in bids:
-            bar = _depth_bar(size, max_sz, 14)
-            t.append(f"  {price:.3f}", style="green")
-            t.append(f"  {size:>8,.1f}  ")
-            t.append(f"{bar}\n", style="green")
-
-        return t
-
-
-# ── Main App ──────────────────────────────────────────────────────────────────────
-class TerminalApp(App):
+# ── Main App ──────────────────────────────────────────────────────────────────
+class TerminalApp(App, StrategyMixin):
     """BTC 5-Minute Polymarket Trading Terminal."""
 
     TITLE = "BTC 5M TERMINAL"
@@ -342,7 +78,7 @@ class TerminalApp(App):
         layout: horizontal;
     }
 
-    /* ── Left panel: market info + order form ── */
+    /* ── Left panel: market info + auto trade ── */
     #left-panel {
         width: 40;
         layout: vertical;
@@ -358,11 +94,11 @@ class TerminalApp(App):
     }
 
     MarketPanel {
-        height: 9;
+        height: 10;
         padding: 0 0;
     }
 
-    #lbl-order {
+    #lbl-auto {
         height: 1;
         background: #1a1a2a;
         padding: 0 1;
@@ -371,19 +107,18 @@ class TerminalApp(App):
         border-top: solid #1e1e2e;
     }
 
-    #order-form {
+    #auto-form {
         layout: vertical;
         height: 1fr;
         padding: 1 1 0 1;
     }
 
-    .frow {
+    .arow {
         height: 3;
         layout: horizontal;
-        margin-bottom: 0;
     }
 
-    .flabel {
+    .arow Label {
         width: 7;
         height: 3;
         color: #666688;
@@ -391,44 +126,35 @@ class TerminalApp(App):
         padding: 1 0 0 0;
     }
 
-    .frow Select {
+    .arow Input {
         width: 1fr;
         height: 3;
     }
 
-    .frow Input {
+    .arow Select {
         width: 1fr;
         height: 3;
     }
 
-    #btn-place {
-        width: 1fr;
-        height: 3;
-        margin: 1 0 0 0;
-        background: #0a2a0a;
-        color: #44ff44;
-        border: solid #226622;
-        text-style: bold;
-    }
-    #btn-place:hover { background: #143a14; }
-    #btn-place:focus { border: solid #44ff44; }
-
-    #btn-cancel {
-        width: 1fr;
-        height: 3;
-        margin: 0 0 0 0;
-        background: #2a0a0a;
-        color: #ff4444;
-        border: solid #662222;
-        text-style: bold;
-    }
-    #btn-cancel:hover { background: #3a1414; }
-    #btn-cancel:focus { border: solid #ff4444; }
-
-    /* ── Right panel: order book ── */
+    /* ── Right panel: chart + order book ── */
     #right-panel {
         width: 1fr;
         layout: vertical;
+    }
+
+    #lbl-chart {
+        height: 1;
+        background: #1a1a2a;
+        padding: 0 1;
+        color: #555577;
+        text-style: bold;
+    }
+
+    BtcPriceChart {
+        height: 1fr;
+        min-height: 6;
+        background: #080808;
+        padding: 0;
     }
 
     #lbl-ob {
@@ -440,7 +166,7 @@ class TerminalApp(App):
     }
 
     OrderBookPanel {
-        height: 1fr;
+        height: 13;
         padding: 0;
     }
 
@@ -475,9 +201,33 @@ class TerminalApp(App):
         background: #0d0d0d;
     }
 
+    #btn-auto {
+        width: 1fr;
+        height: 3;
+        margin: 0 0 0 0;
+        background: #0a0a1e;
+        color: #5555aa;
+        border: solid #222244;
+        text-style: bold;
+    }
+    #btn-auto:hover { background: #141428; }
+    #btn-auto.-on {
+        background: #002a00;
+        color: #44ff44;
+        border: solid #226622;
+    }
+    #btn-auto.-on:hover { background: #003a00; }
+
+    #auto-status {
+        height: 1;
+        color: #666688;
+        padding: 0 0;
+        content-align: center middle;
+    }
+
     /* ── Log ── */
     #log-panel {
-        height: 5;
+        height: 10;
         border-top: solid #1e1e2e;
         dock: bottom;
     }
@@ -490,23 +240,24 @@ class TerminalApp(App):
     """
 
     BINDINGS = [
-        ("u",     "select_token('UP')",   "UP"),
-        ("d",     "select_token('DOWN')", "DOWN"),
-        ("b",     "select_side('BUY')",   "Buy"),
-        ("s",     "select_side('SELL')",  "Sell"),
-        ("enter", "place_order",          "Place"),
-        ("c",     "cancel_all",           "Cancel All"),
-        ("r",     "refresh_data",         "Refresh"),
-        ("q",     "quit",                 "Quit"),
+        ("r", "refresh_data", "Refresh"),
+        ("a", "toggle_auto",  "Auto"),
+        ("q", "quit",         "Quit"),
     ]
 
-    # ── State ─────────────────────────────────────────────────────────────────────
-    _market:  Optional[BtcMarket] = None
-    _clob:    Optional["ClobClient"] = None
-    _bids:    Dict[float, float] = {}   # price → size for UP token
-    _asks:    Dict[float, float] = {}
+    # ── State ─────────────────────────────────────────────────────────────────
+    _market:             Optional[BtcMarket] = None
+    _clob:               Optional[ClobClient] = None
+    _bids:               Dict[float, float] = {}   # UP token
+    _asks:               Dict[float, float] = {}   # UP token
+    _down_bids:          Dict[float, float] = {}   # DOWN token
+    _down_asks:          Dict[float, float] = {}   # DOWN token
+    _target_ts:          float = 0.0   # window-open unix timestamp
+    _chainlink_price:    float = 0.0   # P_current: live Chainlink oracle
+    _chainlink_ts:       float = 0.0   # wall-clock time of last Chainlink tick
+    _spot_history:       list  = []    # [(time, price)] full 5m window — reset in on_mount
 
-    # ── Layout ────────────────────────────────────────────────────────────────────
+    # ── Layout ────────────────────────────────────────────────────────────────
     def compose(self) -> ComposeResult:
         yield PriceBar(id="price-bar")
 
@@ -514,36 +265,23 @@ class TerminalApp(App):
             with Vertical(id="left-panel"):
                 yield Label("─ MARKET ─────────────────────────────", id="lbl-market")
                 yield MarketPanel(id="market-panel")
-                yield Label("─ ORDER ──────────────────────────────", id="lbl-order")
-                with Vertical(id="order-form"):
-                    with Horizontal(classes="frow"):
-                        yield Label("Token", classes="flabel")
+                yield Label("─ AUTO TRADE ─────────────────────────", id="lbl-auto")
+                with Vertical(id="auto-form"):
+                    with Horizontal(classes="arow"):
+                        yield Label("Size $")
+                        yield Input(placeholder=str(AUTO_SIZE_DEFAULT), value=str(AUTO_SIZE_DEFAULT), id="auto-size")
+                    with Horizontal(classes="arow"):
+                        yield Label("Type")
                         yield Select(
-                            [("UP", "UP"), ("DOWN", "DOWN")],
-                            value="UP", id="sel-token",
+                            [("Market FOK", "FOK"), ("Limit GTC", "GTC")],
+                            value="FOK", id="auto-type",
                         )
-                    with Horizontal(classes="frow"):
-                        yield Label("Side", classes="flabel")
-                        yield Select(
-                            [("BUY", "BUY"), ("SELL", "SELL")],
-                            value="BUY", id="sel-side",
-                        )
-                    with Horizontal(classes="frow"):
-                        yield Label("Type", classes="flabel")
-                        yield Select(
-                            [("Limit GTC", "GTC"), ("Market FOK", "FOK")],
-                            value="GTC", id="sel-type",
-                        )
-                    with Horizontal(classes="frow"):
-                        yield Label("Price", classes="flabel")
-                        yield Input(placeholder="0.500", id="inp-price")
-                    with Horizontal(classes="frow"):
-                        yield Label("Size $", classes="flabel")
-                        yield Input(placeholder="10", id="inp-size")
-                    yield Button("▶  PLACE ORDER", id="btn-place")
-                    yield Button("✕  CANCEL ALL",  id="btn-cancel")
+                    yield Button("◉  AUTO TRADE: OFF", id="btn-auto")
+                    yield Label("", id="auto-status")
 
             with Vertical(id="right-panel"):
+                yield Label("─ BTC PRICE  (5m window) ────────────────────────────────────", id="lbl-chart")
+                yield BtcPriceChart(id="chart")
                 yield Label("─ ORDER BOOK  (UP token) ────────────────────────────────────", id="lbl-ob")
                 yield OrderBookPanel(id="ob-panel")
 
@@ -559,30 +297,34 @@ class TerminalApp(App):
             yield RichLog(id="log", markup=True, highlight=False, max_lines=30)
 
     def on_mount(self) -> None:
+        self._spot_history = []   # ensure a real instance-level list
+
         # Set up table columns
         pos = self.query_one("#tbl-pos", DataTable)
-        pos.add_columns("Token", "Qty", "Entry", "Now", "P&L $", "P&L %")
+        pos.add_columns("Time", "Token", "Qty", "Entry", "Now", "P&L $", "P&L %")
 
         ord_ = self.query_one("#tbl-ord", DataTable)
-        ord_.add_columns("Token", "Side", "Price", "Size", "Filled", "Status")
+        ord_.add_columns("Time", "Token", "Side", "Price", "Size", "Filled", "Status")
 
         # Kick off background workers
         self._worker_pyth()
         self._worker_market_loop()
         self._worker_poly_price_to_beat()
+        self._worker_chainlink_live()
         self._worker_poly_ws()
         self._worker_positions_loop()
         self._worker_clob_init()
+        self._worker_auto_trade()
 
         # 1-second ticker for countdown refresh
         self.set_interval(1.0, self._tick_second)
 
-    # ── Clock tick ────────────────────────────────────────────────────────────────
+    # ── Clock tick (countdown refresh only) ──────────────────────────────────
     def _tick_second(self) -> None:
         mp = self.query_one("#market-panel", MarketPanel)
-        mp._tick = mp._tick + 1   # triggers re-render
+        mp._tick = mp._tick + 1   # triggers countdown re-render
 
-    # ── Worker: Pyth SSE price feed (~400ms updates, no auth required) ───────────────
+    # ── Worker: Pyth SSE price feed (~400ms updates, no auth required) ───────
     @work(exclusive=False, thread=False, name="pyth")
     async def _worker_pyth(self) -> None:
         bar = self.query_one("#price-bar", PriceBar)
@@ -605,12 +347,45 @@ class TerminalApp(App):
                             price = float(p["price"]) * (10 ** int(p["expo"]))
                             bar.btc_prev  = bar.btc_price or price
                             bar.btc_price = price
+
+                            # Sample into history on every Pyth tick (~400ms)
+                            now = time.time()
+                            self._spot_history.append((now, price))
+                            cutoff = now - 310
+                            self._spot_history = [(t, p) for t, p in self._spot_history if t >= cutoff]
+
+                            # Push to chart immediately
+                            try:
+                                chart = self.query_one("#chart", BtcPriceChart)
+                                ws = self._target_ts
+                                chart.prices = [(t, p) for t, p in self._spot_history if t >= ws] if ws > 0 else list(self._spot_history)
+                                if bar.target_price and bar.target_price != chart.target:
+                                    chart.target = bar.target_price
+                            except Exception:
+                                pass
+
+                            self._prev_btc_price = price
+
+                            # Compute momentum over configured window
+                            _now = time.time()
+                            _p2s = next(
+                                (p for t, p in reversed(self._spot_history) if _now - t >= STRAT_MOMENTUM_WINDOW),
+                                None,
+                            )
+                            change_2s = (price - _p2s) if _p2s is not None else 0.0
+
+                            # Fire signal check on every tick (non-blocking)
+                            if self._auto_enabled and not self._auto_order_busy and not self._signal_pending:
+                                self._signal_pending = True
+                                asyncio.ensure_future(
+                                    self._check_main_signal(price, change_2s)
+                                )
             except Exception as e:
                 bar.connected = False
                 self._log(f"[cyan]Pyth[/cyan] [red]Disconnected[/red] – {e}")
                 await asyncio.sleep(3)
 
-    # ── Worker: Market rotation every 30s ─────────────────────────────────────────
+    # ── Worker: Market rotation every 30s ────────────────────────────────────
     @work(exclusive=False, thread=False, name="market-loop")
     async def _worker_market_loop(self) -> None:
         last_slug = ""
@@ -625,100 +400,139 @@ class TerminalApp(App):
                     # Clear orderbook on new window
                     self._bids.clear()
                     self._asks.clear()
+                    self._down_bids.clear()
+                    self._down_asks.clear()
                     ob = self.query_one("#ob-panel", OrderBookPanel)
                     ob.bids = []
                     ob.asks = []
 
-                    # "Price to beat" is based on Polymarket's Chainlink BTC/USD
-                    # price at the start of the 5-minute window.
-                    bar.target_ts = int(market.end_ts) - 300
-                    bar.target_price = 0.0
+                    bar.target_price  = 0.0
+                    self._target_ts   = market.end_ts - 300
+
+                    # Reset price chart for new window
+                    try:
+                        chart = self.query_one("#chart", BtcPriceChart)
+                        chart.prices = []
+                        chart.target = 0.0
+                    except Exception:
+                        pass
+
+                    # Reset position state — previous window resolved
+                    self._auto_pos_up           = False
+                    self._auto_pos_up_price     = 0.0
+                    self._auto_pos_up_token     = ""
+                    self._auto_pos_up_shares    = 0.0
+                    self._auto_pos_up_ts        = ""
+                    self._auto_pos_down         = False
+                    self._auto_pos_down_price   = 0.0
+                    self._auto_pos_down_token   = ""
+                    self._auto_pos_down_shares  = 0.0
+                    self._auto_pos_down_ts      = ""
+                    self._auto_buy_count      = 0
+                    self._prev_btc_price      = 0.0
                 self._market = market
                 mp = self.query_one("#market-panel", MarketPanel)
                 mp.market = market
-                # Update price input hint from mid-price
-                self._update_price_hint(market)
             else:
                 self._log(f"[yellow]Market[/yellow] [red]Not found:[/red] {slug}")
             await asyncio.sleep(30)
 
-    def _update_price_hint(self, market: BtcMarket) -> None:
-        try:
-            sel = self.query_one("#sel-token", Select).value
-            price = market.up_price if sel == "UP" else market.down_price
-            inp   = self.query_one("#inp-price", Input)
-            if not inp.value:
-                inp.placeholder = f"{price:.3f}"
-        except Exception:
-            pass
-
-    # ── Worker: Polymarket RTDS (Chainlink BTC/USD) for "price to beat" ───────────
+    # ── Worker: Polymarket price-to-beat (openPrice) ─────────────────────────
     @work(exclusive=False, thread=False, name="poly-price-to-beat")
     async def _worker_poly_price_to_beat(self) -> None:
+        """
+        Poll https://polymarket.com/api/crypto/crypto-price for openPrice.
+        This is the exact value Polymarket uses as the 'price to beat'.
+        """
         bar = self.query_one("#price-bar", PriceBar)
+        last_slug = ""
 
-        sub = {
-            "action": "subscribe",
-            "subscriptions": [
-                {
-                    "topic": "crypto_prices_chainlink",
-                    "type": "*",
-                    "filters": "{\"symbol\":\"btc/usd\"}",
-                }
-            ],
-        }
+        while True:
+            await asyncio.sleep(3)
 
-        self._log("[magenta]PolyRTDS[/magenta] Connecting (Chainlink BTC/USD)…")
+            m = self._market
+            if not m or bar.target_price:
+                continue
+
+            # Build only when we have a new window
+            if m.slug != last_slug:
+                last_slug = m.slug
+
+            start_ts = m.end_ts - 300
+            end_iso   = datetime.fromtimestamp(m.end_ts,  tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            start_iso = datetime.fromtimestamp(start_ts,  tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            url = (
+                "https://polymarket.com/api/crypto/crypto-price"
+                f"?symbol=BTC&eventStartTime={start_iso}"
+                f"&variant=fiveminute&endDate={end_iso}"
+            )
+
+            try:
+                async with httpx.AsyncClient(timeout=8) as c:
+                    r = await c.get(url)
+                    if r.status_code != 200:
+                        continue
+                    data = r.json()
+                    open_price = data.get("openPrice")
+                    if open_price:
+                        bar.target_price = float(open_price)
+                        self._log(
+                            f"[yellow]Price-to-beat[/yellow] "
+                            f"[bold]{_fmt_usd(float(open_price))}[/bold]"
+                        )
+            except Exception as e:
+                self._log(f"[dim]Price-to-beat fetch error: {e}[/dim]")
+
+    # ── Worker: Live Chainlink oracle (P_current) ─────────────────────────────
+    @work(exclusive=False, thread=False, name="chainlink-live")
+    async def _worker_chainlink_live(self) -> None:
+        """Stream live Chainlink BTC/USD from Polymarket RTDS → P_current."""
+        sub = {"action": "subscribe", "subscriptions": [{
+            "topic": "crypto_prices_chainlink", "type": "*",
+            "filters": "{\"symbol\":\"btc/usd\"}",
+        }]}
+        _retry_delay = 3
         while True:
             try:
                 async with websockets.connect(
                     "wss://ws-live-data.polymarket.com",
-                    ping_interval=None,  # we send app-level PING
-                    open_timeout=10,
+                    ping_interval=None, open_timeout=10,
+                    family=socket.AF_INET,
                 ) as ws:
+                    _retry_delay = 3
                     await ws.send(json.dumps(sub))
-
                     last_ping = 0.0
                     while True:
                         now = time.time()
                         if now - last_ping >= 5.0:
                             await ws.send("PING")
                             last_ping = now
-
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=6)
                         except asyncio.TimeoutError:
                             continue
-
                         if raw in ("PONG", "PING"):
                             continue
-
                         try:
                             msg = json.loads(raw)
                         except Exception:
                             continue
-
                         if msg.get("topic") != "crypto_prices_chainlink":
                             continue
-
                         payload = msg.get("payload") or {}
                         if str(payload.get("symbol", "")).lower() != "btc/usd":
                             continue
-
-                        # payload.timestamp is in ms
-                        ts_ms = payload.get("timestamp")
                         val = payload.get("value")
-                        if ts_ms is None or val is None:
-                            continue
-
-                        target_ms = int(bar.target_ts) * 1000 if bar.target_ts else 0
-                        if target_ms and not bar.target_price and int(ts_ms) >= target_ms:
-                            bar.target_price = float(val)
+                        if val:
+                            self._chainlink_price = float(val)
+                            self._chainlink_ts    = time.time()
             except Exception as e:
-                self._log(f"[magenta]PolyRTDS[/magenta] [red]Error[/red] – {e}")
-                await asyncio.sleep(3)
+                self._log(f"[dim]Chainlink live error: {e}  (retry in {_retry_delay}s)[/dim]")
+                await asyncio.sleep(_retry_delay)
+                _retry_delay = min(_retry_delay * 2, 60)
 
-    # ── Worker: Polymarket WS orderbook ───────────────────────────────────────────
+    # ── Worker: Polymarket WS orderbook ───────────────────────────────────────
     @work(exclusive=False, thread=False, name="poly-ws")
     async def _worker_poly_ws(self) -> None:
         bar      = self.query_one("#price-bar", PriceBar)
@@ -745,11 +559,15 @@ class TerminalApp(App):
             current_up_token = up_token
             self._bids.clear()
             self._asks.clear()
+            self._down_bids.clear()
+            self._down_asks.clear()
             self._log(f"[magenta]PolyWS[/magenta] Subscribing…")
 
+            _retry_delay = 3
             try:
                 async with websockets.connect(
                     POLY_WS_URL, ping_interval=None, open_timeout=10,
+                    family=socket.AF_INET,   # force IPv4 — avoids Windows DNS race
                 ) as ws:
                     await ws.send(json.dumps({
                         "assets_ids":           token_ids,
@@ -759,6 +577,7 @@ class TerminalApp(App):
                         "custom_feature_enabled": True,
                     }))
                     bar.poly_conn = True
+                    _retry_delay = 3   # reset backoff on successful connect
                     self._log("[magenta]PolyWS[/magenta] [green]Connected[/green]")
 
                     while True:
@@ -781,50 +600,74 @@ class TerminalApp(App):
 
                         for ev in events:
                             asset = ev.get("asset_id", "")
-                            if asset != up_token:
-                                continue    # only track UP token book
+                            is_up   = (asset == up_token)
+                            is_down = (asset == down_token)
+                            if not is_up and not is_down:
+                                continue
                             etype = ev.get("event_type", "")
 
                             if etype == "book":
-                                self._bids = {
-                                    float(b["price"]): float(b["size"])
-                                    for b in ev.get("bids", []) if float(b["size"]) > 0
-                                }
-                                self._asks = {
-                                    float(a["price"]): float(a["size"])
-                                    for a in ev.get("asks", []) if float(a["size"]) > 0
-                                }
-                                self._flush_ob(ob_panel)
+                                bids = {float(b["price"]): float(b["size"]) for b in ev.get("bids", []) if float(b["size"]) > 0}
+                                asks = {float(a["price"]): float(a["size"]) for a in ev.get("asks", []) if float(a["size"]) > 0}
+                                if is_up:
+                                    self._bids = bids
+                                    self._asks = asks
+                                    self._flush_ob(ob_panel)
+                                else:
+                                    self._down_bids = bids
+                                    self._down_asks = asks
+                                self._flush_market_prices()
 
                             elif etype == "price_change":
                                 price = float(ev.get("price", 0))
                                 size  = float(ev.get("size", 0))
                                 side  = ev.get("side", "")
-                                book  = self._bids if side == "BUY" else self._asks
+                                if is_up:
+                                    book = self._bids if side == "BUY" else self._asks
+                                else:
+                                    book = self._down_bids if side == "BUY" else self._down_asks
                                 if size == 0:
                                     book.pop(price, None)
                                 else:
                                     book[price] = size
-                                self._flush_ob(ob_panel)
+                                if is_up:
+                                    self._flush_ob(ob_panel)
+                                self._flush_market_prices()
 
                             elif etype == "last_trade_price":
                                 lp = float(ev.get("price", 0))
                                 if self._market and lp > 0:
-                                    self._market.up_price   = lp
-                                    self._market.down_price = round(1.0 - lp, 4)
+                                    if is_up:
+                                        self._market.up_price   = lp
+                                        self._market.down_price = round(1.0 - lp, 4)
+                                    else:
+                                        self._market.down_price = lp
+                                        self._market.up_price   = round(1.0 - lp, 4)
                                     self.query_one("#market-panel", MarketPanel).market = self._market
-                                    self._update_price_hint(self._market)
 
             except Exception as e:
                 bar.poly_conn = False
-                self._log(f"[magenta]PolyWS[/magenta] [red]Error[/red] – {e}")
-                await asyncio.sleep(3)
+                self._log(f"[magenta]PolyWS[/magenta] [red]Error[/red] – {e}  (retry in {_retry_delay}s)")
+                await asyncio.sleep(_retry_delay)
+                _retry_delay = min(_retry_delay * 2, 60)   # backoff up to 60s
+                current_up_token = ""   # force re-subscribe on reconnect
 
     def _flush_ob(self, panel: OrderBookPanel) -> None:
         panel.bids = list(self._bids.items())
         panel.asks = list(self._asks.items())
 
-    # ── Worker: CLOB client auth ───────────────────────────────────────────────────
+    def _flush_market_prices(self) -> None:
+        """Push best bid/ask for both tokens into MarketPanel."""
+        try:
+            mp = self.query_one("#market-panel", MarketPanel)
+            mp.up_buy    = min(self._asks.keys())      if self._asks      else 0.0
+            mp.up_sell   = max(self._bids.keys())      if self._bids      else 0.0
+            mp.down_buy  = min(self._down_asks.keys()) if self._down_asks else 0.0
+            mp.down_sell = max(self._down_bids.keys()) if self._down_bids else 0.0
+        except Exception:
+            pass
+
+    # ── Worker: CLOB client auth ───────────────────────────────────────────────
     @work(exclusive=False, thread=True, name="clob-init")
     def _worker_clob_init(self) -> None:
         if not CLOB_OK:
@@ -850,7 +693,7 @@ class TerminalApp(App):
             self.call_from_thread(self._log,
                 f"[yellow]CLOB[/yellow] [red]Auth failed[/red] – {e}")
 
-    # ── Worker: Positions + open orders refresh loop ───────────────────────────────
+    # ── Worker: Positions + open orders refresh loop ───────────────────────────
     @work(exclusive=False, thread=False, name="positions-loop")
     async def _worker_positions_loop(self) -> None:
         while True:
@@ -864,8 +707,12 @@ class TerminalApp(App):
             if address:
                 positions = await fetch_positions(address)
                 self._render_positions(positions)
+                # Portfolio = sum of current value of all open positions
+                port = sum(p.size * p.cur_price for p in positions)
+                self.query_one("#price-bar", PriceBar).portfolio_val = port
             if self._clob:
                 await asyncio.to_thread(self._refresh_orders)
+                await asyncio.to_thread(self._refresh_balance)
 
     def _refresh_orders(self) -> None:
         try:
@@ -877,6 +724,19 @@ class TerminalApp(App):
                 asset = o.get("asset_id", "")
                 label = ("UP"   if asset == self._market.up_token else
                          "DOWN" if asset == self._market.down_token else "?")
+                raw_ts = o.get("created_at") or o.get("createdAt") or ""
+                created_at = ""
+                if raw_ts:
+                    try:
+                        created_at = datetime.fromtimestamp(
+                            int(raw_ts), tz=timezone.utc
+                        ).strftime("%m-%d %H:%M")
+                    except Exception:
+                        try:
+                            dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                            created_at = dt.strftime("%m-%d %H:%M")
+                        except Exception:
+                            created_at = str(raw_ts)[:16]
                 orders.append(OpenOrder(
                     order_id      = o.get("id", "")[-10:],
                     label         = label,
@@ -885,11 +745,45 @@ class TerminalApp(App):
                     original_size = float(o.get("original_size", 0)),
                     size_matched  = float(o.get("size_matched", 0)),
                     status        = o.get("status", ""),
+                    created_at    = created_at,
                 ))
             self.call_from_thread(self._render_orders, orders)
         except Exception as e:
             self.call_from_thread(self._log,
                 f"[dim]Orders refresh error: {e}[/dim]")
+
+    def _refresh_balance(self) -> None:
+        """Fetch USDC balance via Polygon RPC (tries multiple endpoints)."""
+        _USDC = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+        try:
+            addr = WALLET_ADDR
+            if not addr and self._clob:
+                addr = self._clob.get_address()
+            if not addr:
+                return
+            addr_padded = addr.lower().replace("0x", "").zfill(64)
+            payload = {
+                "jsonrpc": "2.0", "method": "eth_call", "id": 1,
+                "params": [{"to": _USDC, "data": f"0x70a08231{addr_padded}"}, "latest"],
+            }
+            result = None
+            with httpx.Client(timeout=8) as c:
+                for rpc in POLYGON_RPCS:
+                    try:
+                        r = c.post(rpc, json=payload)
+                        result = r.json().get("result")
+                        if result:
+                            break
+                    except Exception:
+                        continue
+            if not result:
+                return
+            bal = int(result, 16) / 1_000_000
+            self.call_from_thread(
+                lambda b=bal: setattr(self.query_one("#price-bar", PriceBar), "balance", b)
+            )
+        except Exception as e:
+            self.call_from_thread(self._log, f"[dim]Balance fetch error: {e}[/dim]")
 
     def _render_positions(self, positions: List[Position]) -> None:
         tbl = self.query_one("#tbl-pos", DataTable)
@@ -897,6 +791,7 @@ class TerminalApp(App):
         for p in positions:
             color = "green" if p.pnl >= 0 else "red"
             tbl.add_row(
+                Text(p.created_at or "—", style="dim"),
                 Text(p.label, style="bold green" if "Up" in p.label else "bold red"),
                 f"{p.size:.2f}",
                 f"{p.avg_price:.4f}",
@@ -908,8 +803,10 @@ class TerminalApp(App):
     def _render_orders(self, orders: List[OpenOrder]) -> None:
         tbl = self.query_one("#tbl-ord", DataTable)
         tbl.clear()
+        # Exchange open orders (usually empty for FOK)
         for o in orders:
             tbl.add_row(
+                Text(o.created_at or "—", style="dim"),
                 Text(o.label, style="bold green" if o.label == "UP" else "bold red"),
                 Text(o.side,  style="green" if o.side == "BUY" else "red"),
                 f"{o.price:.4f}",
@@ -917,139 +814,110 @@ class TerminalApp(App):
                 f"{o.size_matched:.2f}",
                 o.status,
             )
+        # Bot-held positions (FOK fills never appear in API — inject them directly)
+        for direction, held, entry, shares, ts in (
+            ("UP",   self._auto_pos_up,   self._auto_pos_up_price,
+             self._auto_pos_up_shares, self._auto_pos_up_ts),
+            ("DOWN", self._auto_pos_down, self._auto_pos_down_price,
+             self._auto_pos_down_shares, self._auto_pos_down_ts),
+        ):
+            if not held:
+                continue
+            c = "green" if direction == "UP" else "red"
+            tbl.add_row(
+                Text(ts or "—", style="dim"),
+                Text(direction, style=f"bold {c}"),
+                Text("BUY", style="green"),
+                f"{entry:.4f}",
+                f"{shares:.4f}",
+                f"{shares:.4f}",
+                Text("HOLDING", style="bold yellow"),
+            )
 
-    # ── Logging helper ────────────────────────────────────────────────────────────
+    # ── Logging helper ────────────────────────────────────────────────────────
     def _log(self, msg: str) -> None:
         ts  = datetime.now().strftime("%H:%M:%S")
         log = self.query_one("#log", RichLog)
         log.write(Text.from_markup(f"[dim]{ts}[/dim]  {msg}"))
 
-    # ── Keybinding actions ────────────────────────────────────────────────────────
-    def action_select_token(self, token: str) -> None:
-        self.query_one("#sel-token", Select).value = token
-        if self._market:
-            price = self._market.up_price if token == "UP" else self._market.down_price
-            self.query_one("#inp-price", Input).value = f"{price:.3f}"
-
-    def action_select_side(self, side: str) -> None:
-        self.query_one("#sel-side", Select).value = side
-
+    # ── Keybinding actions ────────────────────────────────────────────────────
     def action_refresh_data(self) -> None:
         self._log("Refreshing…")
         self._worker_positions_loop()
 
-    def action_place_order(self) -> None:
-        self._do_place_order()
+    # ── Auto-trade: toggle action & button ───────────────────────────────────
+    def action_toggle_auto(self) -> None:
+        self._toggle_auto()
 
-    def action_cancel_all(self) -> None:
-        self._do_cancel_all()
+    @on(Button.Pressed, "#btn-auto")
+    def _on_btn_auto(self) -> None:
+        self._toggle_auto()
 
-    @on(Button.Pressed, "#btn-place")
-    def _on_btn_place(self) -> None:
-        self._do_place_order()
+    # ── Auto-trade status worker (1s tick — balance check + status display) ──
+    @work(exclusive=False, thread=False, name="auto-trade")
+    async def _worker_auto_trade(self) -> None:
+        while True:
+            await asyncio.sleep(1)
 
-    @on(Button.Pressed, "#btn-cancel")
-    def _on_btn_cancel(self) -> None:
-        self._do_cancel_all()
+            # Sync order type from UI
+            try:
+                order_type = self.query_one("#auto-type", Select).value or "FOK"
+                self._auto_order_type = order_type
+            except Exception:
+                pass
 
-    @on(Select.Changed, "#sel-token")
-    def _on_token_change(self, event: Select.Changed) -> None:
-        if self._market and event.value:
-            price = self._market.up_price if event.value == "UP" else self._market.down_price
-            inp   = self.query_one("#inp-price", Input)
-            inp.value = f"{price:.3f}"
+            if not self._auto_enabled:
+                continue
 
-    @on(Select.Changed, "#sel-type")
-    def _on_type_change(self, event: Select.Changed) -> None:
-        inp = self.query_one("#inp-price", Input)
-        if event.value == "FOK":
-            inp.placeholder = "market (best ask)"
-        else:
-            inp.placeholder = "0.500"
+            if not CLOB_OK:
+                self._auto_stop("py-clob-client not installed")
+                continue
+            if not self._clob:
+                self._log("[yellow]Auto[/yellow] CLOB not ready – check .env")
+                continue
 
-    # ── Trading logic ─────────────────────────────────────────────────────────────
-    def _do_place_order(self) -> None:
-        if not CLOB_OK or not self._clob:
-            self._log("[red]Not authenticated – add PRIVATE_KEY to .env[/red]")
-            return
-        if not self._market:
-            self._log("[red]No market loaded yet[/red]")
-            return
+            bar = self.query_one("#price-bar", PriceBar)
+            m   = self._market
 
-        token_val = self.query_one("#sel-token", Select).value
-        side_val  = self.query_one("#sel-side",  Select).value
-        type_val  = self.query_one("#sel-type",  Select).value
-        price_str = self.query_one("#inp-price", Input).value.strip()
-        size_str  = self.query_one("#inp-size",  Input).value.strip()
+            # Status display
+            try:
+                status_lbl = self.query_one("#auto-status", Label)
+                if not m:
+                    status_lbl.update("[dim]No market[/dim]")
+                else:
+                    T = max(0, int(m.end_ts - time.time()))
+                    holding_parts = []
+                    if self._auto_pos_up:
+                        holding_parts.append(f"[bold green]UP[/bold green]@{self._auto_pos_up_price:.3f}")
+                    if self._auto_pos_down:
+                        holding_parts.append(f"[bold red]DOWN[/bold red]@{self._auto_pos_down_price:.3f}")
+                    if holding_parts:
+                        status_lbl.update(f"[dim]Holding {' + '.join(holding_parts)}  T={T}s[/dim]")
+                    else:
+                        _now = time.time()
+                        _p2s = next(
+                            (p for t, p in reversed(self._spot_history) if _now - t >= STRAT_MOMENTUM_WINDOW),
+                            None,
+                        )
+                        chg = (bar.btc_price - _p2s) if _p2s and bar.btc_price else 0.0
+                        buys = self._auto_buy_count
+                        status_lbl.update(
+                            f"[dim]Flat  T={T}s  {STRAT_MOMENTUM_WINDOW:.0f}s={chg:+.2f}"
+                            + (f"  buys={buys}/3" if buys > 0 else "") + "[/dim]"
+                        )
+            except Exception:
+                pass
 
-        token_id  = (self._market.up_token if token_val == "UP"
-                     else self._market.down_token)
-        clob_side = _BUY if side_val == "BUY" else _SELL
+            # Keep positions table live while holding
+            if self._auto_pos_up or self._auto_pos_down:
+                self._show_bot_position()
 
-        try:
-            price = float(price_str) if price_str else None
-            size  = float(size_str)  if size_str  else None
-        except ValueError:
-            self._log("[red]Invalid price or size value[/red]")
-            return
-
-        if not size:
-            self._log("[red]Size is required[/red]")
-            return
-        if type_val == "GTC" and price is None:
-            self._log("[red]Price required for limit orders[/red]")
-            return
-
-        desc = f"{side_val} {token_val} {'@ ' + price_str if price else 'MARKET'} × {size}"
-        self._log(f"[yellow]Submitting[/yellow] {desc}…")
-        self._submit_order(token_id, clob_side, type_val, price, size, desc)
-
-    @work(exclusive=False, thread=True, name="submit-order")
-    def _submit_order(
-        self,
-        token_id: str, side: str, order_type: str,
-        price: Optional[float], size: float, desc: str,
-    ) -> None:
-        try:
-            if order_type == "FOK":
-                order = self._clob.create_market_order(MarketOrderArgs(
-                    token_id = token_id,
-                    amount   = size,
-                    side     = side,
-                ))
-                resp = self._clob.post_order(order, OrderType.FOK)
-            else:
-                order = self._clob.create_order(OrderArgs(
-                    token_id = token_id,
-                    price    = price,
-                    size     = size,
-                    side     = side,
-                ))
-                resp = self._clob.post_order(order, OrderType.GTC)
-
-            oid    = (resp.get("orderID", "") or "")[:14] if isinstance(resp, dict) else ""
-            status = resp.get("status", str(resp))         if isinstance(resp, dict) else str(resp)
-            self.call_from_thread(self._log,
-                f"[green]Placed[/green] {desc} → {oid} [{status}]")
-        except Exception as e:
-            self.call_from_thread(self._log,
-                f"[red]Order failed[/red] ({desc}): {e}")
-
-    @work(exclusive=False, thread=True, name="cancel-all")
-    def _do_cancel_all(self) -> None:
-        if not self._clob:
-            self.call_from_thread(self._log, "[red]Not authenticated[/red]")
-            return
-        try:
-            resp = self._clob.cancel_all()
-            self.call_from_thread(self._log,
-                f"[yellow]Cancel all[/yellow] → {resp}")
-        except Exception as e:
-            self.call_from_thread(self._log,
-                f"[red]Cancel all failed[/red]: {e}")
+            # Balance guard
+            if bar.balance >= 0 and bar.balance < 1.0:
+                self._auto_stop(f"Insufficient balance: ${bar.balance:.2f}")
 
 
-# ── Entry point ───────────────────────────────────────────────────────────────────
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     if not CLOB_OK:
         print("Note: py-clob-client not installed. Running in read-only mode.")

@@ -51,7 +51,16 @@
       "Bash(pip --version)",
       "Bash(pip show:*)",
       "Bash(python -c ':*)",
-      "Bash(ls E:/Work/btc-5m/.env*)"
+      "Bash(ls E:/Work/btc-5m/.env*)",
+      "Bash(python:*)",
+      "Bash(curl:*)",
+      "Bash(node:*)",
+      "Read(//tmp/**)",
+      "WebFetch(domain:medium.com)",
+      "WebFetch(domain:quantjourney.substack.com)",
+      "WebFetch(domain:protos.com)",
+      "WebFetch(domain:www.financemagnates.com)",
+      "WebFetch(domain:www.predictionhunt.com)"
     ]
   }
 }

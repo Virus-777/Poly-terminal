@@ -1,0 +1,110 @@
+2026-04-09 00:54:49  → BUY UP  @ 0.990  size=$3.00  T=10s  
+2026-04-09 00:54:51  ✗ BUY UP  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 00:54:51  → BUY UP  @ 0.980  size=$3.00  T=8s  
+2026-04-09 00:54:53  ✓ BUY UP  size=$3.00  price=None  id=0x88aaf8ff7c86a8  status=matched
+2026-04-09 00:55:26  → BUY UP  @ 0.720  size=$3.00  T=273s  
+2026-04-09 00:55:28  ✗ BUY UP  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 00:55:29  → BUY UP  @ 0.750  size=$3.00  T=270s  
+2026-04-09 00:55:30  ✓ BUY UP  size=$3.00  price=None  id=0xcbe9c8c862e3e9  status=matched
+2026-04-09 00:55:52  → SELL UP  entry=0.750  sell=0.780  PnL≈$+0.09  T=247s
+2026-04-09 00:55:53  ✓ SELL UP  size=$3.00  price=None  id=0xee759a29f16a4e  status=matched
+2026-04-09 00:56:37  → BUY UP  @ 0.840  size=$3.00  T=202s  
+2026-04-09 00:56:39  ✓ BUY UP  size=$3.00  price=None  id=0x8afd94c2ce0a8b  status=matched
+2026-04-09 01:00:35  → BUY DOWN  @ 0.790  size=$3.00  T=264s  
+2026-04-09 01:00:39  ✓ BUY DOWN  size=$3.00  price=None  id=0xacc1906a7a0286  status=matched
+2026-04-09 01:01:47  → SELL DOWN  entry=0.790  sell=0.870  PnL≈$+0.24  T=192s
+2026-04-09 01:01:49  ✓ SELL DOWN  size=$3.00  price=None  id=0x9fea40f7fa9498  status=matched
+2026-04-09 01:01:58  → BUY DOWN  @ 0.830  size=$3.00  T=181s  
+2026-04-09 01:02:02  ✓ BUY DOWN  size=$3.00  price=None  id=0x59f07b14a4fad4  status=matched
+2026-04-09 01:09:46  → BUY DOWN  @ 0.980  size=$3.00  T=13s  
+2026-04-09 01:09:51  ✗ BUY DOWN  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:10:37  → BUY DOWN  @ 0.810  size=$3.00  T=262s  
+2026-04-09 01:10:41  ✗ BUY DOWN  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:11:01  → BUY DOWN  @ 0.830  size=$3.00  T=238s  
+2026-04-09 01:11:02  ✓ BUY DOWN  size=$3.00  price=None  id=0x53428941ddd338  status=matched
+2026-04-09 01:11:34  → SELL DOWN  entry=0.830  sell=0.930  PnL≈$+0.30  T=205s
+2026-04-09 01:11:36  ✓ SELL DOWN  size=$3.00  price=None  id=0xb84c3c305bad73  status=matched
+2026-04-09 01:11:44  → BUY DOWN  @ 0.950  size=$3.00  T=195s  
+2026-04-09 01:11:45  ✓ BUY DOWN  size=$3.00  price=None  id=0x92107006c376f4  status=matched
+2026-04-09 01:35:28  → BUY DOWN  @ 0.600  size=$3.00  liq=$77440.68  T=271s  
+2026-04-09 01:35:45  ✓ BUY DOWN  size=$3.00  price=None  id=0xa88637276fd31e  status=matched
+2026-04-09 01:36:12  → SELL DOWN  entry=0.600  sell=0.650  PnL≈$+0.15  T=227s
+2026-04-09 01:36:26  ✓ SELL DOWN  size=$3.00  price=None  id=0x2db393ff39ed5b  status=matched
+2026-04-09 01:36:39  → BUY UP  @ 0.650  size=$3.00  liq=$27579.70  T=200s  
+2026-04-09 01:36:56  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:36:58  → BUY UP  @ 0.450  size=$3.00  liq=$24923.40  T=181s  
+2026-04-09 01:37:03  ✓ BUY UP  size=$3.00  price=None  id=0x4a56f600047a89  status=matched
+2026-04-09 01:37:13  → SELL UP  entry=0.450  sell=0.530  PnL≈$+0.24  T=166s
+2026-04-09 01:37:24  ✓ SELL UP  size=$3.00  price=None  id=0x43c2bf9ed607a7  status=matched
+2026-04-09 01:37:35  → BUY UP  @ 0.680  size=$3.00  liq=$21036.77  T=144s  
+2026-04-09 01:37:44  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:37:50  → BUY UP  @ 0.740  size=$3.00  liq=$20360.03  T=129s  
+2026-04-09 01:38:02  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:41:19  → BUY UP  @ 0.670  size=$3.00  liq=$23142.89  T=220s  
+2026-04-09 01:41:22  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:41:23  → BUY UP  @ 0.800  size=$3.00  liq=$22204.99  T=216s  
+2026-04-09 01:41:25  ✓ BUY UP  size=$3.00  price=None  id=0x9d00a77b68880d  status=matched
+2026-04-09 01:41:53  → SELL UP  entry=0.800  sell=0.860  PnL≈$+0.18  T=186s
+2026-04-09 01:41:57  ✓ SELL UP  size=$3.00  price=None  id=0x7c6ab5a31bd04b  status=matched
+2026-04-09 01:41:58  → BUY UP  @ 0.940  size=$3.00  liq=$11416.19  T=181s  
+2026-04-09 01:42:03  ✓ BUY UP  size=$3.00  price=None  id=0x3a86e968558e8f  status=matched
+2026-04-09 01:42:22  → SELL UP  entry=0.940  sell=0.950  PnL≈$+0.03  T=157s
+2026-04-09 01:42:27  ✗ SELL UP  attempt=1  size=$3.00  error={"error":"not enough balance / allowance: the balance is not enough -\u003e balance: 8706, order amount: 3000000"}
+2026-04-09 01:43:13  → SELL UP  entry=0.940  sell=0.990  PnL≈$+0.15  T=106s
+2026-04-09 01:43:17  ✗ SELL UP  attempt=1  size=$3.00  error={"error":"not enough balance / allowance: the balance is not enough -\u003e balance: 8706, order amount: 3000000"}
+2026-04-09 01:43:38  → SELL UP  entry=0.940  sell=0.980  PnL≈$+0.12  T=81s
+2026-04-09 01:43:39  ✗ SELL UP  attempt=1  size=$3.00  error={"error":"not enough balance / allowance: the balance is not enough -\u003e balance: 8706, order amount: 3000000"}
+2026-04-09 01:45:33  → BUY DOWN  @ 0.770  size=$3.00  liq=$24898.14  T=266s  
+2026-04-09 01:45:35  ✗ BUY DOWN  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 01:45:36  → BUY DOWN  @ 0.820  size=$3.00  liq=$24027.62  T=263s  
+2026-04-09 01:45:41  ✓ BUY DOWN  size=$3.00  price=None  id=0x9b55a1494c5b99  status=matched
+2026-04-09 01:47:59  → SELL DOWN  entry=0.820  sell=0.870  PnL≈$+0.15  T=120s
+2026-04-09 01:48:04  ✓ SELL DOWN  size=$3.00  price=None  id=0xd4bb41600e0513  status=matched
+2026-04-09 01:50:22  → BUY DOWN  @ 0.600  size=$3.00  liq=$55387.52  T=277s  
+2026-04-09 01:50:24  ✓ BUY DOWN  size=$3.00  price=None  id=0x95337a2d856aee  status=matched
+2026-04-09 01:50:35  → SELL DOWN  entry=0.600  sell=0.660  PnL≈$+0.18  T=264s
+2026-04-09 01:50:37  ✓ SELL DOWN  size=$3.00  price=None  id=0xebb7690fa8f218  status=matched
+2026-04-09 01:50:37  → BUY DOWN  @ 0.680  size=$3.00  liq=$30959.44  T=262s  
+2026-04-09 01:50:38  ✓ BUY DOWN  size=$3.00  price=None  id=0x09c33930f2985f  status=matched
+2026-04-09 01:51:37  → SELL DOWN  entry=0.680  sell=0.740  PnL≈$+0.18  T=202s
+2026-04-09 01:51:39  ✓ SELL DOWN  size=$3.00  price=None  id=0xd668367ecb8497  status=matched
+2026-04-09 01:51:40  → BUY DOWN  @ 0.840  size=$3.00  liq=$24370.48  T=199s  
+2026-04-09 01:51:41  ✓ BUY DOWN  size=$3.00  price=None  id=0x6993a6b00d6674  status=matched
+2026-04-09 01:53:43  → SELL DOWN  entry=0.840  sell=0.890  PnL≈$+0.15  T=76s
+2026-04-09 01:53:54  ✓ SELL DOWN  size=$3.00  price=None  id=0x8b8205ebd4bd41  status=matched
+2026-04-09 01:55:44  → BUY UP  @ 0.730  size=$3.00  liq=$32780.91  T=255s  
+2026-04-09 01:56:02  ✓ BUY UP  size=$3.00  price=None  id=0xfb99fb9f62f0be  status=matched
+2026-04-09 02:10:47  → BUY UP  @ 0.550  size=$3.00  liq=$29859.17  T=252s  
+2026-04-09 02:10:56  ✗ BUY UP  attempt=1  size=$3.00  error=PolyApiException
+2026-04-09 02:11:13  → BUY UP  @ 0.600  size=$3.00  liq=$28337.25  T=226s  
+2026-04-09 02:11:15  ✓ BUY UP  size=$3.00  price=None  id=0x6a94838ad93307  status=matched
+2026-04-09 02:11:17  → BUY UP  @ 0.590  size=$3.00  liq=$29336.47  T=222s  
+2026-04-09 02:11:19  ✓ BUY UP  size=$3.00  price=None  id=0xccde801671104b  status=matched
+2026-04-09 02:11:36  → SELL UP  entry=0.590  sell=0.700  PnL≈$+0.33  T=203s
+2026-04-09 02:11:37  ✓ SELL UP  size=$3.00  price=None  id=0x15d4eb903e4fa8  status=matched
+2026-04-09 02:11:37  → BUY UP  @ 0.780  size=$3.00  liq=$23841.72  T=202s  
+2026-04-09 02:11:39  ✓ BUY UP  size=$3.00  price=None  id=0xbab25d5c667aff  status=matched
+2026-04-09 02:11:39  → BUY UP  @ 0.790  size=$3.00  liq=$23770.25  T=200s  
+2026-04-09 02:11:40  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 02:11:40  → BUY UP  @ 0.820  size=$3.00  liq=$23944.81  T=199s  
+2026-04-09 02:11:42  ✓ BUY UP  size=$3.00  price=None  id=0x625142c329f485  status=matched
+2026-04-09 02:11:42  → BUY UP  @ 0.760  size=$3.00  liq=$25625.51  T=197s  
+2026-04-09 02:11:43  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 02:11:47  → BUY UP  @ 0.830  size=$3.00  liq=$26421.55  T=192s  
+2026-04-09 02:11:49  ✓ BUY UP  size=$3.00  price=None  id=0xac32648251af6c  status=matched
+2026-04-09 02:11:54  → BUY UP  @ 0.840  size=$3.00  liq=$24487.51  T=185s  
+2026-04-09 02:11:55  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 02:12:05  → BUY UP  @ 0.900  size=$3.00  liq=$21233.82  T=174s  
+2026-04-09 02:12:06  ✓ BUY UP  size=$3.00  price=None  id=0x44706940ac374f  status=matched
+2026-04-09 02:12:06  → BUY UP  @ 0.890  size=$3.00  liq=$20732.86  T=173s  
+2026-04-09 02:12:08  ✓ BUY UP  size=$3.00  price=None  id=0x58a3aeebbd243d  status=matched
+2026-04-09 02:12:08  → BUY UP  @ 0.900  size=$3.00  liq=$21525.98  T=171s  
+2026-04-09 02:12:10  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 02:12:10  → BUY UP  @ 0.920  size=$3.00  liq=$19002.36  T=169s  
+2026-04-09 02:12:13  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"order couldn't be fully filled. FOK orders are fully filled or killed."}
+2026-04-09 02:12:14  → BUY UP  @ 0.950  size=$3.00  liq=$14407.02  T=165s  
+2026-04-09 02:12:16  ✓ BUY UP  size=$3.00  price=None  id=0xfff2d855a57581  status=matched
+2026-04-09 02:12:17  → BUY UP  @ 0.950  size=$3.00  liq=$12268.88  T=162s  
+2026-04-09 02:12:18  ✓ BUY UP  size=$3.00  price=None  id=0xd8eb3d27094595  status=matched
+2026-04-09 02:12:18  → BUY UP  @ 0.960  size=$3.00  liq=$12410.79  T=161s  
+2026-04-09 02:12:19  ✗ BUY UP  attempt=1  size=$3.00  error={"error":"not enough balance / allowance: the balance is not enough -\u003e balance: 4917451, sum of matched orders: 5999986, order amount: 3000000"}
