@@ -96,7 +96,8 @@ class StrategyMixin:
             BTC below target AND 2s-change < -$1.5 → buy DOWN
           Exit UP:   2s-change < -$1.5 AND sell > entry   OR   sell > entry + $0.05
           Exit DOWN: 2s-change >  $1.5 AND sell > entry   OR   sell > entry + $0.05
-          Last 10s: any share > $0.93 → buy
+          Last 10s: any share > $0.93 → buy that side only if BTC is on the correct
+            side of target (above → UP only; below → DOWN only).
           Retry immediately on any failure.
         """
         self._signal_pending = False   # allow next tick to queue a new check
@@ -161,6 +162,10 @@ class StrategyMixin:
                         await self._place_sell("DOWN", m.down_token, down_sell,
                                                self._auto_pos_down_shares, order_type, reason)
 
+        # No new buys without a live BTC price (avoids treating 0 as “below target”).
+        if btc_price <= 0:
+            return
+
         # ── High-priority: BTC > target+delta or < target-delta ─────────────
         # Fires regardless of time remaining or price cap
         if target and self._auto_buy_count < 3:
@@ -176,14 +181,19 @@ class StrategyMixin:
                     await self._place_buy("DOWN", m.down_token, down_buy, size, order_type, f"Delta-{STRAT_DELTA_THRESHOLD:.0f}")
                     return
 
-        # ── Last 10s: buy whichever side is > $0.93 ──────────────────────────
+        # ── Last 10s: buy side > $0.93 only if BTC is on the correct side of target
+        # (same rule as Main-strategy.md: above target → UP only; below target → DOWN only)
         if T <= STRAT_LAST_WINDOW_SECS:
+            if not target or btc_price <= 0:
+                return
             up_buy   = mp.up_buy
             down_buy = mp.down_buy
-            if not self._auto_pos_up and up_buy and up_buy > STRAT_LAST_WINDOW_PRICE:
-                await self._place_buy("UP", m.up_token, up_buy, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s")
-            elif not self._auto_pos_down and down_buy and down_buy > STRAT_LAST_WINDOW_PRICE:
-                await self._place_buy("DOWN", m.down_token, down_buy, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s")
+            if btc_price > target:
+                if not self._auto_pos_up and up_buy and up_buy > STRAT_LAST_WINDOW_PRICE:
+                    await self._place_buy("UP", m.up_token, up_buy, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s")
+            elif btc_price < target:
+                if not self._auto_pos_down and down_buy and down_buy > STRAT_LAST_WINDOW_PRICE:
+                    await self._place_buy("DOWN", m.down_token, down_buy, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s")
             return
 
         # ── Idle zone: 10s < T < 30s — no new entries ────────────────────────
@@ -216,6 +226,27 @@ class StrategyMixin:
         c = "green" if direction == "UP" else "red"
         m = self._market
         T = int(m.end_ts - time.time()) if m else 0
+
+        # UP only when BTC > target; DOWN only when BTC < target (strict, matches Main-strategy.md)
+        try:
+            bar_pb = self.query_one("#price-bar", PriceBar)
+            tgt = bar_pb.target_price
+            bp = bar_pb.btc_price
+            if tgt and bp:
+                if direction == "UP" and bp <= tgt:
+                    self._log(
+                        f"[dim]▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f}  [{label}][/dim]"
+                    )
+                    self._auto_order_busy = False
+                    return
+                if direction == "DOWN" and bp >= tgt:
+                    self._log(
+                        f"[dim]▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f}  [{label}][/dim]"
+                    )
+                    self._auto_order_busy = False
+                    return
+        except Exception:
+            pass
 
         # ── Liquidity check ──────────────────────────────────────────────────
         # Total USDC available on the ask side = sum(price × shares) across all levels
