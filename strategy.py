@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from datetime import datetime
@@ -11,11 +12,14 @@ from rich.text import Text
 from textual.widgets import Button, DataTable, Input, Label
 
 from config import (
+    AssetType,
     AUTO_SIZE_DEFAULT,
+    BalanceAllowanceParams,
     CLOB_OK,
     MarketOrderArgs,
     OrderArgs,
     OrderType,
+    OUTCOME_TOKEN_DECIMALS,
     STRAT_DELTA_THRESHOLD,
     STRAT_IDLE_BELOW_SECS,
     STRAT_LAST_WINDOW_PRICE,
@@ -273,10 +277,9 @@ class StrategyMixin:
         size: float, order_type: str, reason: str = "",
     ) -> None:
         self._auto_order_busy = True
-        # Apply a small buffer to avoid token rounding mismatch with the exchange.
-        # Our share count is estimated (usdc / price); the actual settled amount
-        # may be fractionally lower, so we trim 0.1% to stay within what we hold.
-        size = round(size * 0.999, 6)
+        # Share count from BUY is estimated (USDC / price); CLOB balance is often lower
+        # (fees / rounding). Final cap happens again in _submit_order via balance API.
+        size = self._cap_sell_shares(token_id, size)
         c = "green" if direction == "UP" else "red"
         m = self._market
         T = int(m.end_ts - time.time()) if m else 0
@@ -387,6 +390,43 @@ class StrategyMixin:
         except Exception:
             pass
 
+    def _conditional_balance_shares(self, token_id: str) -> Optional[float]:
+        """CLOB-reported conditional token balance in human shares (not raw units)."""
+        if not self._clob or not CLOB_OK or AssetType is None or BalanceAllowanceParams is None:
+            return None
+        try:
+            r = self._clob.get_balance_allowance(
+                BalanceAllowanceParams(
+                    asset_type=AssetType.CONDITIONAL,
+                    token_id=token_id,
+                )
+            )
+            if not isinstance(r, dict):
+                return None
+            raw = r.get("balance")
+            if raw is None:
+                return None
+            units = int(float(str(raw)))
+            return units / (10**OUTCOME_TOKEN_DECIMALS)
+        except Exception:
+            return None
+
+    def _cap_sell_shares(self, token_id: str, tracked_shares: float) -> float:
+        """Cap sell size so it does not exceed on-chain conditional balance."""
+        tracked_shares = max(0.0, float(tracked_shares))
+        on_chain = self._conditional_balance_shares(token_id)
+        if on_chain is not None and on_chain > 0:
+            cap = min(tracked_shares, on_chain * 0.998)
+        else:
+            cap = tracked_shares * 0.99
+        cap = math.floor(max(0.0, cap) * 1_000_000) / 1_000_000
+        return cap
+
+    @staticmethod
+    def _parse_raw_balance_from_clob_error(err: str) -> Optional[int]:
+        m = re.search(r"balance:\s*(\d+)", err, re.I)
+        return int(m.group(1)) if m else None
+
     # ── Order submission (sync, runs in thread) — retries once, returns True on success
     def _submit_order(
         self,
@@ -398,58 +438,94 @@ class StrategyMixin:
         side: str,
     ) -> bool:
         side_label = "BUY" if side == _BUY else "SELL"
-        for attempt in range(2):   # try up to 2 times (immediate retry on failure)
-          try:
-            if order_type == "FOK":
-                order = self._clob.create_market_order(MarketOrderArgs(
-                    token_id=token_id, amount=size, side=side,
-                ))
-                resp = self._clob.post_order(order, OrderType.FOK)
-            else:
-                order = self._clob.create_order(OrderArgs(
-                    token_id=token_id, price=price, size=size, side=side,
-                ))
-                resp = self._clob.post_order(order, OrderType.GTC)
+        work_size = size
+        for attempt in range(2):  # second attempt after SELL size fix / transient errors
+            try:
+                amt = self._cap_sell_shares(token_id, work_size) if side == _SELL else work_size
+                if side == _SELL and amt <= 0:
+                    self.call_from_thread(
+                        self._log,
+                        f"[bold red]✗ SELL {direction} FAILED[/bold red]: no spendable shares (balance 0 or below min)",
+                    )
+                    return False
 
-            oid    = (resp.get("orderID", "") or "")[:16] if isinstance(resp, dict) else ""
-            status = resp.get("status", "")               if isinstance(resp, dict) else str(resp)
-            filled = resp.get("size_matched", "")         if isinstance(resp, dict) else ""
-            msg = (
-                f"[bold green]✓ {side_label} {direction} CONFIRMED[/bold green]"
-                f"  id={oid}  status={status}"
-                + (f"  filled={filled}" if filled else "")
-            )
-            self.call_from_thread(self._log, msg)
-            self._log_trade(f"✓ {side_label} {direction}  size=${size:.2f}  price={price}  id={oid}  status={status}")
-            return True
+                if order_type == "FOK":
+                    order = self._clob.create_market_order(MarketOrderArgs(
+                        token_id=token_id, amount=amt, side=side,
+                    ))
+                    resp = self._clob.post_order(order, OrderType.FOK)
+                else:
+                    order = self._clob.create_order(OrderArgs(
+                        token_id=token_id, price=price, size=amt, side=side,
+                    ))
+                    resp = self._clob.post_order(order, OrderType.GTC)
 
-          except Exception as e:
-            # Extract real body from PolyApiException (args[0] is often an httpx Response)
-            raw = e.args[0] if e.args else e
-            if hasattr(raw, "text"):
-                err = raw.text or str(raw)
-            elif hasattr(raw, "content"):
-                err = raw.content.decode(errors="replace")
-            else:
-                err = (getattr(e, "error", None)
-                       or getattr(e, "message", None)
-                       or str(e)
-                       or repr(e))
-            err = str(err).strip()
+                oid    = (resp.get("orderID", "") or "")[:16] if isinstance(resp, dict) else ""
+                status = resp.get("status", "")               if isinstance(resp, dict) else str(resp)
+                filled = resp.get("size_matched", "")         if isinstance(resp, dict) else ""
+                msg = (
+                    f"[bold green]✓ {side_label} {direction} CONFIRMED[/bold green]"
+                    f"  id={oid}  status={status}"
+                    + (f"  filled={filled}" if filled else "")
+                )
+                self.call_from_thread(self._log, msg)
+                sz_log = f"${amt:.2f}" if side == _BUY else f"{amt:.6f} sh"
+                self._log_trade(
+                    f"✓ {side_label} {direction}  size={sz_log}  price={price}  id={oid}  status={status}"
+                )
+                return True
 
-            self._log_trade(f"✗ {side_label} {direction}  attempt={attempt+1}  size={size:.6f}  error={err}")
+            except Exception as e:
+                # Extract real body from PolyApiException (args[0] is often an httpx Response)
+                raw = e.args[0] if e.args else e
+                if hasattr(raw, "text"):
+                    err = raw.text or str(raw)
+                elif hasattr(raw, "content"):
+                    err = raw.content.decode(errors="replace")
+                else:
+                    err = (getattr(e, "error", None)
+                           or getattr(e, "message", None)
+                           or str(e)
+                           or repr(e))
+                err = str(err).strip()
 
-            # Only stop auto-trade on BUY side USDC balance errors.
-            # SELL "balance" errors mean token rounding mismatch — never stop for those.
-            if side == _BUY and any(k in err.lower() for k in ("insufficient", "not enough", "balance", "allowance")):
-                self.call_from_thread(self._auto_stop,
-                    f"Insufficient USDC – BUY {direction} ${size:.2f}: {err}")
+                self._log_trade(
+                    f"✗ {side_label} {direction}  attempt={attempt+1}  size={work_size:.6f}  error={err}"
+                )
+
+                # Only stop auto-trade on BUY side USDC balance errors.
+                if side == _BUY and any(
+                    k in err.lower() for k in ("insufficient", "not enough", "balance", "allowance")
+                ):
+                    self.call_from_thread(
+                        self._auto_stop,
+                        f"Insufficient USDC – BUY {direction} ${work_size:.2f}: {err}",
+                    )
+                    return False
+
+                # SELL: exchange reports exact raw balance in error — retry once with that cap.
+                if side == _SELL and attempt == 0:
+                    raw_bal = self._parse_raw_balance_from_clob_error(err)
+                    if raw_bal is not None and raw_bal > 0:
+                        work_size = (raw_bal / (10**OUTCOME_TOKEN_DECIMALS)) * 0.998
+                        work_size = math.floor(work_size * 1_000_000) / 1_000_000
+                        self.call_from_thread(
+                            self._log,
+                            "[yellow]↻ Retrying SELL[/yellow] [dim](size capped to CLOB-reported balance)[/dim]",
+                        )
+                        continue
+
+                if attempt == 0:
+                    self.call_from_thread(
+                        self._log,
+                        f"[yellow]↻ Retrying {side_label} {direction}…[/yellow] [dim]{err[:160]}[/dim]",
+                    )
+                    continue
+
+                self.call_from_thread(
+                    self._log,
+                    f"[bold red]✗ {side_label} {direction} FAILED[/bold red]: {err}",
+                )
                 return False
 
-            if attempt == 0:
-                self.call_from_thread(self._log,
-                    f"[yellow]↻ Retrying {side_label} {direction}…[/yellow]")
-            else:
-                self.call_from_thread(self._log,
-                    f"[bold red]✗ {side_label} {direction} FAILED[/bold red]: {err}")
-            return False
+        return False

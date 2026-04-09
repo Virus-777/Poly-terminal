@@ -29,6 +29,8 @@ POLY_WS_URL  = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 PYTH_WS_URL  = "wss://hermes.pyth.network/ws"
 PYTH_BTC_ID  = "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43"
 CHAIN_ID     = 137
+# Polymarket CLOB conditional outcome balances are in 10^6 raw units (see API errors: balance vs order amount).
+OUTCOME_TOKEN_DECIMALS = 6
 
 POLYGON_RPCS = [
     "https://rpc.ankr.com/polygon",
@@ -40,6 +42,8 @@ POLYGON_RPCS = [
 try:
     from py_clob_client.client import ClobClient
     from py_clob_client.clob_types import (
+        AssetType,
+        BalanceAllowanceParams,
         MarketOrderArgs, OpenOrderParams, OrderArgs, OrderType,
     )
     from py_clob_client.order_builder.constants import BUY as _BUY, SELL as _SELL
@@ -47,6 +51,7 @@ try:
 except ImportError:
     CLOB_OK = False
     ClobClient = None           # type: ignore[assignment,misc]
+    AssetType = BalanceAllowanceParams = None  # type: ignore[assignment,misc]
     MarketOrderArgs = None      # type: ignore[assignment,misc]
     OpenOrderParams = None      # type: ignore[assignment,misc]
     OrderArgs = None            # type: ignore[assignment,misc]
