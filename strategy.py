@@ -273,6 +273,10 @@ class StrategyMixin:
         size: float, order_type: str, reason: str = "",
     ) -> None:
         self._auto_order_busy = True
+        # Apply a small buffer to avoid token rounding mismatch with the exchange.
+        # Our share count is estimated (usdc / price); the actual settled amount
+        # may be fractionally lower, so we trim 0.1% to stay within what we hold.
+        size = round(size * 0.999, 6)
         c = "green" if direction == "UP" else "red"
         m = self._market
         T = int(m.end_ts - time.time()) if m else 0
@@ -433,12 +437,14 @@ class StrategyMixin:
                        or repr(e))
             err = str(err).strip()
 
-            self._log_trade(f"✗ {side_label} {direction}  attempt={attempt+1}  size=${size:.2f}  error={err}")
+            self._log_trade(f"✗ {side_label} {direction}  attempt={attempt+1}  size={size:.6f}  error={err}")
 
-            if any(k in err.lower() for k in ("insufficient", "not enough", "balance", "funds")):
+            # Only stop auto-trade on BUY side USDC balance errors.
+            # SELL "balance" errors mean token rounding mismatch — never stop for those.
+            if side == _BUY and any(k in err.lower() for k in ("insufficient", "not enough", "balance", "allowance")):
                 self.call_from_thread(self._auto_stop,
-                    f"Insufficient funds – {side_label} {direction} ${size:.2f}: {err}")
-                return False   # don't retry on balance errors
+                    f"Insufficient USDC – BUY {direction} ${size:.2f}: {err}")
+                return False
 
             if attempt == 0:
                 self.call_from_thread(self._log,
