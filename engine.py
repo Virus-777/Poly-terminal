@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections import deque
@@ -10,8 +11,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
-from config import AUTO_SIZE_DEFAULT
-from models import BtcMarket, OpenOrder, Position
+import httpx
+
+from config import AUTO_SIZE_DEFAULT, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
+from models import BtcMarket, OpenOrder, Position, _btc_slug
 
 
 @dataclass
@@ -124,12 +127,81 @@ class BotEngine:
         self._started_at: float = 0.0
         self._stopped: bool = False
 
+    # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
+    async def _worker_pyth(self) -> None:
+        url = f"https://hermes.pyth.network/v2/updates/price/stream?ids[]={PYTH_BTC_ID}"
+        self.log("pyth", "Connecting (SSE)…")
+        while not self._stopped:
+            try:
+                async with httpx.AsyncClient(timeout=None) as c:
+                    async with c.stream(
+                        "GET", url,
+                        timeout=httpx.Timeout(connect=8, read=None, write=8, pool=8),
+                    ) as resp:
+                        self._set_pyth_connected(True)
+                        self.log("pyth", "Connected")
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = json.loads(line[5:])
+                            parsed = data.get("parsed", [])
+                            if not parsed:
+                                continue
+                            p = parsed[0]["price"]
+                            price = float(p["price"]) * (10 ** int(p["expo"]))
+                            self._on_pyth_tick(price)
+            except Exception as e:
+                self._set_pyth_connected(False)
+                self.log("pyth", f"Disconnected – {e}", level="warn")
+                await asyncio.sleep(3)
+
+    def _set_pyth_connected(self, ok: bool) -> None:
+        if self.state.pyth_connected != ok:
+            self.state.pyth_connected = ok
+            self.broadcast({
+                "type": "connection",
+                "ts":   time.time(),
+                "data": {
+                    "pyth": self.state.pyth_connected,
+                    "poly": self.state.poly_connected,
+                    "clob": self.state.clob_authenticated,
+                },
+            })
+
+    def _on_pyth_tick(self, price: float) -> None:
+        prev = self.state.btc_price or price
+        self.state.btc_prev  = prev
+        self.state.btc_price = price
+
+        now = time.time()
+        self.state.spot_history.append((now, price))
+        cutoff = now - 310
+        self.state.spot_history = [(t, p) for t, p in self.state.spot_history if t >= cutoff]
+
+        # btc_tick — high frequency
+        self.broadcast({
+            "type": "btc_tick",
+            "ts":   now,
+            "data": {"price": price, "prev": prev},
+        })
+
+        # Compute momentum over configured window (used by strategy in Task 13)
+        _p2s = next(
+            (p for t, p in reversed(self.state.spot_history)
+             if now - t >= STRAT_MOMENTUM_WINDOW),
+            None,
+        )
+        change_2s = (price - _p2s) if _p2s is not None else 0.0
+
+        # Strategy hook — populated in Task 13
+        if hasattr(self, "_on_price_tick"):
+            self._on_price_tick(price, change_2s)
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
         self._started_at = time.time()
-        # Workers attach themselves in subsequent tasks. For now, start() is a no-op
-        # placeholder. Each worker port (Tasks 5-13) appends its task here.
+        self._tasks.append(asyncio.create_task(self._worker_pyth(), name="pyth"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
