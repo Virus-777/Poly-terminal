@@ -15,19 +15,25 @@ from typing import Awaitable, Callable, Optional
 import httpx
 import websockets
 
-from api import fetch_market
+from api import fetch_market, fetch_positions
 from config import (
     AUTO_SIZE_DEFAULT,
+    AssetType,
+    BalanceAllowanceParams,
     CHAIN_ID,
     CLOB_HOST,
     CLOB_OK,
     ClobClient,
     FUNDER_ADDR,
+    OpenOrderParams,
+    OUTCOME_TOKEN_DECIMALS,
     POLY_WS_URL,
+    POLYGON_RPCS,
     PRIVATE_KEY,
     PYTH_BTC_ID,
     SIG_TYPE,
     STRAT_MOMENTUM_WINDOW,
+    WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
 
@@ -516,6 +522,146 @@ class BotEngine:
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, 60)
 
+    # ── Worker: positions + orders + balance refresh loop ────────────────────
+    async def _worker_positions_loop(self) -> None:
+        while not self._stopped:
+            await asyncio.sleep(10)
+            address = WALLET_ADDR
+            if not address and self._clob:
+                try:
+                    address = self._clob.get_address()
+                except Exception:
+                    pass
+            if address:
+                positions = await fetch_positions(address)
+                self.state.positions = positions
+                portfolio = sum(p.size * p.cur_price for p in positions)
+                self.state.portfolio_val = portfolio
+                self.broadcast({
+                    "type": "positions",
+                    "ts":   time.time(),
+                    "data": {
+                        "positions": [self._position_to_dict(p) for p in positions],
+                    },
+                })
+                self.broadcast({
+                    "type": "balance",
+                    "ts":   time.time(),
+                    "data": {
+                        "balance":       self.state.balance,
+                        "portfolio_val": portfolio,
+                    },
+                })
+            if self._clob:
+                await asyncio.to_thread(self._refresh_orders)
+                await asyncio.to_thread(self._refresh_balance)
+
+    @staticmethod
+    def _position_to_dict(p: Position) -> dict:
+        return {
+            "label":      p.label,
+            "size":       p.size,
+            "avg_price":  p.avg_price,
+            "cur_price":  p.cur_price,
+            "pnl":        p.pnl,
+            "pnl_pct":    p.pnl_pct,
+            "created_at": p.created_at,
+        }
+
+    @staticmethod
+    def _open_order_to_dict(o: OpenOrder) -> dict:
+        return {
+            "order_id":      o.order_id,
+            "label":         o.label,
+            "side":          o.side,
+            "price":         o.price,
+            "original_size": o.original_size,
+            "size_matched":  o.size_matched,
+            "status":        o.status,
+            "created_at":    o.created_at,
+        }
+
+    def _refresh_orders(self) -> None:
+        try:
+            raw = self._clob.get_orders(OpenOrderParams()) or []
+            orders: list[OpenOrder] = []
+            m = self.state.market
+            for o in raw:
+                if not m:
+                    continue
+                asset = o.get("asset_id", "")
+                label = ("UP"   if asset == m.up_token else
+                         "DOWN" if asset == m.down_token else "?")
+                raw_ts = o.get("created_at") or o.get("createdAt") or ""
+                created_at = ""
+                if raw_ts:
+                    try:
+                        created_at = datetime.fromtimestamp(
+                            int(raw_ts), tz=timezone.utc
+                        ).strftime("%m-%d %H:%M")
+                    except Exception:
+                        try:
+                            dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                            created_at = dt.strftime("%m-%d %H:%M")
+                        except Exception:
+                            created_at = str(raw_ts)[:16]
+                orders.append(OpenOrder(
+                    order_id      = o.get("id", "")[-10:],
+                    label         = label,
+                    side          = o.get("side", ""),
+                    price         = float(o.get("price", 0)),
+                    original_size = float(o.get("original_size", 0)),
+                    size_matched  = float(o.get("size_matched", 0)),
+                    status        = o.get("status", ""),
+                    created_at    = created_at,
+                ))
+            self.state.open_orders = orders
+            self.broadcast({
+                "type": "orders",
+                "ts":   time.time(),
+                "data": {"orders": [self._open_order_to_dict(o) for o in orders]},
+            })
+        except Exception as e:
+            self.log("clob", f"Orders refresh error: {e}", level="warn")
+
+    def _refresh_balance(self) -> None:
+        _USDC = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+        try:
+            addr = WALLET_ADDR
+            if not addr and self._clob:
+                addr = self._clob.get_address()
+            if not addr:
+                return
+            addr_padded = addr.lower().replace("0x", "").zfill(64)
+            payload = {
+                "jsonrpc": "2.0", "method": "eth_call", "id": 1,
+                "params": [{"to": _USDC, "data": f"0x70a08231{addr_padded}"}, "latest"],
+            }
+            result = None
+            with httpx.Client(timeout=8) as c:
+                for rpc in POLYGON_RPCS:
+                    try:
+                        r = c.post(rpc, json=payload)
+                        result = r.json().get("result")
+                        if result:
+                            break
+                    except Exception:
+                        continue
+            if not result:
+                return
+            bal = int(result, 16) / 1_000_000
+            self.state.balance = bal
+            self.broadcast({
+                "type": "balance",
+                "ts":   time.time(),
+                "data": {
+                    "balance":       bal,
+                    "portfolio_val": self.state.portfolio_val,
+                },
+            })
+        except Exception as e:
+            self.log("clob", f"Balance fetch error: {e}", level="warn")
+
     # ── Worker: CLOB client auth ─────────────────────────────────────────────
     async def _worker_clob_init(self) -> None:
         if not CLOB_OK:
@@ -560,6 +706,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))
         self._tasks.append(asyncio.create_task(self._worker_poly_ws(),          name="poly-ws"))
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
+        self._tasks.append(asyncio.create_task(self._worker_positions_loop(),   name="positions-loop"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
