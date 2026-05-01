@@ -41,6 +41,85 @@ async def state_snapshot() -> JSONResponse:
     return JSONResponse(snap)
 
 
+class AutoToggleBody(BaseModel):
+    enabled: bool | None = None
+
+
+class AutoConfigBody(BaseModel):
+    size:       float | None = None
+    order_type: str   | None = None
+
+
+class ManualBuyBody(BaseModel):
+    direction:  str
+    size_usd:   float
+    order_type: str = "FOK"
+
+
+class ManualSellBody(BaseModel):
+    direction:  str
+    shares:     float
+    order_type: str = "FOK"
+
+
+def _require_clob() -> None:
+    if engine._clob is None:
+        raise HTTPException(status_code=503, detail="CLOB not authenticated")
+
+
+@app.post("/api/auto/toggle")
+async def auto_toggle(body: AutoToggleBody | None = None) -> dict:
+    if body is not None and body.enabled is not None:
+        engine.state.auto.enabled = body.enabled
+        engine._broadcast_auto_state()
+        engine.log("auto",
+                   "Auto-trade ENABLED" if body.enabled else "Auto-trade DISABLED")
+        from dataclasses import asdict
+        return asdict(engine.state.auto)
+    return engine.toggle_auto()
+
+
+@app.post("/api/auto/config")
+async def auto_config(body: AutoConfigBody) -> dict:
+    return engine.set_auto_config(size=body.size, order_type=body.order_type)
+
+
+@app.post("/api/manual/buy")
+async def manual_buy(body: ManualBuyBody) -> dict:
+    _require_clob()
+    direction = body.direction.upper()
+    if direction not in ("UP", "DOWN"):
+        raise HTTPException(status_code=400, detail="direction must be UP or DOWN")
+    m = engine.state.market
+    if not m:
+        raise HTTPException(status_code=409, detail="No active market")
+    token   = m.up_token if direction == "UP" else m.down_token
+    book    = engine.state.up_asks if direction == "UP" else engine.state.down_asks
+    price   = min(book.keys()) if book else 0.0
+    if price <= 0:
+        raise HTTPException(status_code=409, detail="No ask liquidity")
+    await engine._place_buy(direction, token, price, body.size_usd, body.order_type, "Manual")
+    return {"ok": True, "error": None}
+
+
+@app.post("/api/manual/sell")
+async def manual_sell(body: ManualSellBody) -> dict:
+    _require_clob()
+    direction = body.direction.upper()
+    if direction not in ("UP", "DOWN"):
+        raise HTTPException(status_code=400, detail="direction must be UP or DOWN")
+    m = engine.state.market
+    if not m:
+        raise HTTPException(status_code=409, detail="No active market")
+    token   = m.up_token if direction == "UP" else m.down_token
+    book    = engine.state.up_bids if direction == "UP" else engine.state.down_bids
+    price   = max(book.keys()) if book else 0.0
+    if price <= 0:
+        raise HTTPException(status_code=409, detail="No bid liquidity")
+    await engine._place_sell(direction, token, price, body.shares, body.order_type, "Manual")
+    return {"ok": True, "error": None}
+
+
 # ── WebSocket ─────────────────────────────────────────────────────────────────
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
