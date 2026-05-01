@@ -87,6 +87,8 @@ async def auto_config(body: AutoConfigBody) -> dict:
 @app.post("/api/manual/buy")
 async def manual_buy(body: ManualBuyBody) -> dict:
     _require_clob()
+    if engine.state.auto.busy:
+        raise HTTPException(status_code=409, detail="Another order is in flight")
     direction = body.direction.upper()
     if direction not in ("UP", "DOWN"):
         raise HTTPException(status_code=400, detail="direction must be UP or DOWN")
@@ -105,6 +107,8 @@ async def manual_buy(body: ManualBuyBody) -> dict:
 @app.post("/api/manual/sell")
 async def manual_sell(body: ManualSellBody) -> dict:
     _require_clob()
+    if engine.state.auto.busy:
+        raise HTTPException(status_code=409, detail="Another order is in flight")
     direction = body.direction.upper()
     if direction not in ("UP", "DOWN"):
         raise HTTPException(status_code=400, detail="direction must be UP or DOWN")

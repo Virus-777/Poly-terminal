@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import Optional
 
 import httpx
 import websockets
@@ -18,15 +18,12 @@ import websockets
 from api import fetch_market, fetch_positions
 from config import (
     AUTO_SIZE_DEFAULT,
-    AssetType,
-    BalanceAllowanceParams,
     CHAIN_ID,
     CLOB_HOST,
     CLOB_OK,
     ClobClient,
     FUNDER_ADDR,
     OpenOrderParams,
-    OUTCOME_TOKEN_DECIMALS,
     POLY_WS_URL,
     POLYGON_RPCS,
     PRIVATE_KEY,
@@ -790,6 +787,14 @@ class BotEngine(StrategyMixin):
             except (asyncio.CancelledError, Exception):
                 pass
         self._tasks.clear()
+        # Cancel the orderbook flusher (created ad-hoc, not in self._tasks)
+        if self._ob_flusher_task and not self._ob_flusher_task.done():
+            self._ob_flusher_task.cancel()
+            try:
+                await self._ob_flusher_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._ob_flusher_task = None
         # Signal subscribers to terminate
         for q in self._subscribers:
             try:
