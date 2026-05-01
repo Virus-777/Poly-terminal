@@ -114,11 +114,12 @@ class BotEngine:
 
     LOG_BUFFER_SIZE = 500
 
-    def __init__(self) -> None:
+    def __init__(self, subscriber_queue_size: int = 256) -> None:
         self.state = EngineState()
         self._lock = asyncio.Lock()
         self._tasks: list[asyncio.Task] = []
         self._subscribers: list[asyncio.Queue] = []
+        self._subscriber_queue_size = subscriber_queue_size
         self._log_buffer: deque[dict] = deque(maxlen=self.LOG_BUFFER_SIZE)
         self._started_at: float = 0.0
         self._stopped: bool = False
@@ -199,7 +200,30 @@ class BotEngine:
         except Exception:
             pass
 
-    # ── Pub/sub (real implementation in Task 4) ──────────────────────────────
+    # ── Pub/sub ───────────────────────────────────────────────────────────────
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=self._subscriber_queue_size)
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        try:
+            self._subscribers.remove(q)
+        except ValueError:
+            pass
+
+    def snapshot(self) -> dict:
+        """Build a one-shot snapshot of the full engine state for new subscribers."""
+        from dataclasses import asdict
+        return {
+            "type": "snapshot",
+            "ts":   time.time(),
+            "data": {
+                "state": asdict(self.state),
+                "logs":  list(self._log_buffer),
+            },
+        }
+
     def broadcast(self, event: dict) -> None:
         """Fan out an event to every subscriber. Implementation in Task 4."""
         for q in self._subscribers:
