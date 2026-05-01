@@ -21,6 +21,10 @@ STRAT_LAST_WINDOW_SECS   = float(os.getenv("STRAT_LAST_WINDOW_SECS",   "10"))
 STRAT_LAST_WINDOW_PRICE  = float(os.getenv("STRAT_LAST_WINDOW_PRICE",  "0.93"))
 STRAT_IDLE_BELOW_SECS    = float(os.getenv("STRAT_IDLE_BELOW_SECS",    "30"))
 
+# ── Server ────────────────────────────────────────────────────────────────────
+SERVER_HOST  = os.getenv("SERVER_HOST", "127.0.0.1")
+SERVER_PORT  = int(os.getenv("SERVER_PORT", "8000"))
+
 # ── Network endpoints ─────────────────────────────────────────────────────────
 CLOB_HOST    = "https://clob.polymarket.com"
 GAMMA_HOST   = "https://gamma-api.polymarket.com"
