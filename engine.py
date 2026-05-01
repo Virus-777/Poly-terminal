@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import socket
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 import httpx
+import websockets
 
 from api import fetch_market
 from config import AUTO_SIZE_DEFAULT, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
@@ -288,6 +290,58 @@ class BotEngine:
             except Exception as e:
                 self.log("market", f"Price-to-beat fetch error: {e}", level="warn")
 
+    # ── Worker: Live Chainlink BTC/USD (P_current) ───────────────────────────
+    async def _worker_chainlink_live(self) -> None:
+        sub = {"action": "subscribe", "subscriptions": [{
+            "topic":   "crypto_prices_chainlink",
+            "type":    "*",
+            "filters": "{\"symbol\":\"btc/usd\"}",
+        }]}
+        retry_delay = 3
+        while not self._stopped:
+            try:
+                async with websockets.connect(
+                    "wss://ws-live-data.polymarket.com",
+                    ping_interval=None, open_timeout=10,
+                    family=socket.AF_INET,
+                ) as ws:
+                    retry_delay = 3
+                    await ws.send(json.dumps(sub))
+                    last_ping = 0.0
+                    while not self._stopped:
+                        now = time.time()
+                        if now - last_ping >= 5.0:
+                            await ws.send("PING")
+                            last_ping = now
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=6)
+                        except asyncio.TimeoutError:
+                            continue
+                        if raw in ("PONG", "PING"):
+                            continue
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
+                        if msg.get("topic") != "crypto_prices_chainlink":
+                            continue
+                        payload = msg.get("payload") or {}
+                        if str(payload.get("symbol", "")).lower() != "btc/usd":
+                            continue
+                        val = payload.get("value")
+                        if val:
+                            self.state.chainlink_price = float(val)
+                            self.state.chainlink_ts    = time.time()
+                            self.broadcast({
+                                "type": "chainlink",
+                                "ts":   self.state.chainlink_ts,
+                                "data": {"price": self.state.chainlink_price},
+                            })
+            except Exception as e:
+                self.log("chainlink", f"live error: {e} (retry in {retry_delay}s)", level="warn")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
@@ -295,6 +349,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_pyth(),              name="pyth"))
         self._tasks.append(asyncio.create_task(self._worker_market_loop(),       name="market-loop"))
         self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
+        self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
