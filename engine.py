@@ -36,6 +36,7 @@ from config import (
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
+from strategy import StrategyMixin
 
 
 @dataclass
@@ -133,7 +134,7 @@ def _infer_level_and_source(raw_msg: str) -> tuple[Optional[str], str]:
 
 
 # ── Engine ────────────────────────────────────────────────────────────────────
-class BotEngine:
+class BotEngine(StrategyMixin):
     """Headless trading core. No HTTP/WebSocket awareness."""
 
     LOG_BUFFER_SIZE = 500
@@ -217,9 +218,7 @@ class BotEngine:
         )
         change_2s = (price - _p2s) if _p2s is not None else 0.0
 
-        # Strategy hook — populated in Task 13
-        if hasattr(self, "_on_price_tick"):
-            self._on_price_tick(price, change_2s)
+        self._on_price_tick(price, change_2s)
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
