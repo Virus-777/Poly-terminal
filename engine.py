@@ -37,7 +37,7 @@ class EngineState:
     target_price:     float = 0.0
     chainlink_price:  float = 0.0
     chainlink_ts:     float = 0.0
-    spot_history:     list  = field(default_factory=list)   # [(ts, price), ...]
+    spot_history:     list[tuple[float, float]] = field(default_factory=list)   # [(ts, price), ...]
     # ── Connections ─────────────────────────────────────────────────────────
     pyth_connected:      bool = False
     poly_connected:      bool = False
@@ -46,15 +46,15 @@ class EngineState:
     market:    Optional[BtcMarket] = None
     target_ts: float = 0.0
     # ── Order book ──────────────────────────────────────────────────────────
-    up_bids:    dict = field(default_factory=dict)
-    up_asks:    dict = field(default_factory=dict)
-    down_bids:  dict = field(default_factory=dict)
-    down_asks:  dict = field(default_factory=dict)
+    up_bids:    dict[float, float] = field(default_factory=dict)
+    up_asks:    dict[float, float] = field(default_factory=dict)
+    down_bids:  dict[float, float] = field(default_factory=dict)
+    down_asks:  dict[float, float] = field(default_factory=dict)
     # ── Wallet ──────────────────────────────────────────────────────────────
     balance:        float = -1.0
     portfolio_val:  float = 0.0
     # ── Polymarket positions / open orders ──────────────────────────────────
-    positions:    list = field(default_factory=list)
-    open_orders:  list = field(default_factory=list)
+    positions:    list[Position] = field(default_factory=list)
+    open_orders:  list[OpenOrder] = field(default_factory=list)
     # ── Auto-trade ──────────────────────────────────────────────────────────
     auto: AutoState = field(default_factory=AutoState)
