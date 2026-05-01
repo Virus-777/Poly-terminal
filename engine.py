@@ -16,7 +16,19 @@ import httpx
 import websockets
 
 from api import fetch_market
-from config import AUTO_SIZE_DEFAULT, POLY_WS_URL, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
+from config import (
+    AUTO_SIZE_DEFAULT,
+    CHAIN_ID,
+    CLOB_HOST,
+    CLOB_OK,
+    ClobClient,
+    FUNDER_ADDR,
+    POLY_WS_URL,
+    PRIVATE_KEY,
+    PYTH_BTC_ID,
+    SIG_TYPE,
+    STRAT_MOMENTUM_WINDOW,
+)
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
 
 
@@ -131,6 +143,7 @@ class BotEngine:
         self._stopped: bool = False
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
+        self._clob = None  # Optional[ClobClient]
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
@@ -503,6 +516,40 @@ class BotEngine:
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, 60)
 
+    # ── Worker: CLOB client auth ─────────────────────────────────────────────
+    async def _worker_clob_init(self) -> None:
+        if not CLOB_OK:
+            self.log("clob", "py-clob-client missing → read-only", level="warn")
+            return
+        if not PRIVATE_KEY:
+            self.log("clob", "No PRIVATE_KEY in .env → read-only", level="warn")
+            return
+        try:
+            await asyncio.to_thread(self._clob_init_sync)
+        except Exception as e:
+            self.log("clob", f"Auth failed – {e}", level="error")
+
+    def _clob_init_sync(self) -> None:
+        kwargs: dict = {"key": PRIVATE_KEY, "chain_id": CHAIN_ID}
+        if SIG_TYPE:
+            kwargs["signature_type"] = SIG_TYPE
+        if FUNDER_ADDR and SIG_TYPE:
+            kwargs["funder"] = FUNDER_ADDR
+        client = ClobClient(CLOB_HOST, **kwargs)
+        client.set_api_creds(client.create_or_derive_api_creds())
+        self._clob = client
+        self.state.clob_authenticated = True
+        self.log("clob", "Authenticated ✓")
+        self.broadcast({
+            "type": "connection",
+            "ts":   time.time(),
+            "data": {
+                "pyth": self.state.pyth_connected,
+                "poly": self.state.poly_connected,
+                "clob": self.state.clob_authenticated,
+            },
+        })
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
@@ -512,6 +559,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
         self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))
         self._tasks.append(asyncio.create_task(self._worker_poly_ws(),          name="poly-ws"))
+        self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
