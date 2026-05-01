@@ -201,6 +201,22 @@ class BotEngine:
             pass
 
     # ── Pub/sub ───────────────────────────────────────────────────────────────
+    def broadcast(self, event: dict) -> None:
+        """Fan out an event to every subscriber. Drops oldest on a full queue."""
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                # drop oldest, then enqueue
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
+
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=self._subscriber_queue_size)
         self._subscribers.append(q)
@@ -223,19 +239,3 @@ class BotEngine:
                 "logs":  list(self._log_buffer),
             },
         }
-
-    def broadcast(self, event: dict) -> None:
-        """Fan out an event to every subscriber. Implementation in Task 4."""
-        for q in self._subscribers:
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                # drop oldest, then enqueue
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-                try:
-                    q.put_nowait(event)
-                except asyncio.QueueFull:
-                    pass
