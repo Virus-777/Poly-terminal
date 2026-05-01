@@ -662,6 +662,60 @@ class BotEngine:
         except Exception as e:
             self.log("clob", f"Balance fetch error: {e}", level="warn")
 
+    # ── Worker: bullpen preflight + approve --check ──────────────────────────
+    async def _worker_preflight(self) -> None:
+        for _ in range(30):
+            if self._clob:
+                break
+            await asyncio.sleep(1)
+        self.log("preflight", "Running bullpen checks…")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "bullpen", "polymarket", "preflight",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+            text = out.decode(errors="replace").strip()
+            for line in text.splitlines():
+                self.log("preflight", line)
+            if proc.returncode != 0:
+                self.log("preflight", "⚠ Checks failed — review above before trading", level="error")
+            else:
+                self.log("preflight", "All checks passed ✓")
+        except FileNotFoundError:
+            self.log("preflight", "bullpen CLI not installed — skipping", level="warn")
+            return
+        except asyncio.TimeoutError:
+            self.log("preflight", "Timed out", level="error")
+            return
+        except Exception as e:
+            self.log("preflight", f"error: {e}", level="error")
+            return
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "bullpen", "polymarket", "approve", "--check",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+            text = out.decode(errors="replace").strip()
+            tl = text.lower()
+            approved = "approved" in tl and "not approved" not in tl and "not set" not in tl
+            if approved:
+                self.log("approve", "ERC-1155 sell approval verified ✓")
+            else:
+                self.log("approve",
+                         "⚠ ERC-1155 sell approval missing — run: bullpen polymarket approve --yes",
+                         level="warn")
+                for line in text.splitlines():
+                    self.log("approve", f"  {line}", level="warn")
+        except asyncio.TimeoutError:
+            self.log("approve", "Check timed out", level="error")
+        except Exception as e:
+            self.log("approve", f"check error: {e}", level="warn")
+
     # ── Worker: CLOB client auth ─────────────────────────────────────────────
     async def _worker_clob_init(self) -> None:
         if not CLOB_OK:
@@ -707,6 +761,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_poly_ws(),          name="poly-ws"))
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
         self._tasks.append(asyncio.create_task(self._worker_positions_loop(),   name="positions-loop"))
+        self._tasks.append(asyncio.create_task(self._worker_preflight(),        name="preflight"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
