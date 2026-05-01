@@ -1,22 +1,12 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>BTC 5M Bot</title>
-  <style>
-    body { font-family: ui-sans-serif, system-ui; background: #0d0d0d; color: #ddd;
-           padding: 2rem; line-height: 1.5; }
-    code { background: #1a1a2a; padding: 0.1rem 0.4rem; border-radius: 3px; }
-  </style>
-</head>
-<body>
-  <h1>BTC 5M Bot — backend running</h1>
-  <p>The trading service is live. The browser UI ships in sub-project #2.</p>
-  <p>Connect a WebSocket client to <code>ws://127.0.0.1:8000/ws</code> to see
-     live price, orderbook, position, and log events.</p>
-  <p>REST endpoints under <code>/api/</code>: <code>GET /api/health</code>,
-     <code>GET /api/state</code>, <code>POST /api/auto/toggle</code>,
-     <code>POST /api/auto/config</code>, <code>POST /api/manual/buy</code>,
-     <code>POST /api/manual/sell</code>.</p>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BTC 5M Bot</title>
+  </head>
+  <body class="bg-bg text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

@@ -3,3 +3,10 @@ __pycache__/
 logs/
 .worktrees/
 .superpowers/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+web/vite.config.js
+web/vite.config.d.ts
+web/tailwind.config.js
+web/tailwind.config.d.ts
