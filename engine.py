@@ -7,7 +7,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
@@ -15,7 +15,7 @@ import httpx
 
 from api import fetch_market
 from config import AUTO_SIZE_DEFAULT, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
-from models import BtcMarket, OpenOrder, Position, _btc_slug
+from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
 
 
 @dataclass
@@ -251,12 +251,50 @@ class BotEngine:
             "data": _auto_state_dict(self.state.auto),
         })
 
+    # ── Worker: Polymarket price-to-beat (openPrice) ─────────────────────────
+    async def _worker_poly_price_to_beat(self) -> None:
+        """Poll polymarket.com/api/crypto/crypto-price for openPrice (target)."""
+        last_slug = ""
+        while not self._stopped:
+            await asyncio.sleep(3)
+            m = self.state.market
+            if not m or self.state.target_price:
+                continue
+            if m.slug != last_slug:
+                last_slug = m.slug
+            start_ts  = m.end_ts - 300
+            end_iso   = datetime.fromtimestamp(m.end_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            start_iso = datetime.fromtimestamp(start_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            url = (
+                "https://polymarket.com/api/crypto/crypto-price"
+                f"?symbol=BTC&eventStartTime={start_iso}"
+                f"&variant=fiveminute&endDate={end_iso}"
+            )
+            try:
+                async with httpx.AsyncClient(timeout=8) as c:
+                    r = await c.get(url)
+                    if r.status_code != 200:
+                        continue
+                    data = r.json()
+                    open_price = data.get("openPrice")
+                    if open_price:
+                        self.state.target_price = float(open_price)
+                        self.log("market", f"Price-to-beat {_fmt_usd(float(open_price))}")
+                        self.broadcast({
+                            "type": "target",
+                            "ts":   time.time(),
+                            "data": {"price": float(open_price)},
+                        })
+            except Exception as e:
+                self.log("market", f"Price-to-beat fetch error: {e}", level="warn")
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
         self._started_at = time.time()
-        self._tasks.append(asyncio.create_task(self._worker_pyth(),         name="pyth"))
-        self._tasks.append(asyncio.create_task(self._worker_market_loop(),  name="market-loop"))
+        self._tasks.append(asyncio.create_task(self._worker_pyth(),              name="pyth"))
+        self._tasks.append(asyncio.create_task(self._worker_market_loop(),       name="market-loop"))
+        self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
