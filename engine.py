@@ -16,7 +16,7 @@ import httpx
 import websockets
 
 from api import fetch_market
-from config import AUTO_SIZE_DEFAULT, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
+from config import AUTO_SIZE_DEFAULT, POLY_WS_URL, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
 
 
@@ -129,6 +129,8 @@ class BotEngine:
         self._log_buffer: deque[dict] = deque(maxlen=self.LOG_BUFFER_SIZE)
         self._started_at: float = 0.0
         self._stopped: bool = False
+        self._ob_dirty: bool = False
+        self._ob_flusher_task: Optional[asyncio.Task] = None
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
@@ -290,6 +292,165 @@ class BotEngine:
             except Exception as e:
                 self.log("market", f"Price-to-beat fetch error: {e}", level="warn")
 
+    # ── Worker: Polymarket WS orderbook ──────────────────────────────────────
+    async def _worker_poly_ws(self) -> None:
+        self.log("poly", "Waiting for market…")
+        current_up_token = ""
+        retry_delay = 3
+        while not self._stopped:
+            if not self.state.market:
+                await asyncio.sleep(1)
+                continue
+            market     = self.state.market
+            up_token   = market.up_token
+            down_token = market.down_token
+            token_ids  = [up_token, down_token]
+            if up_token == current_up_token:
+                await asyncio.sleep(1)
+                continue
+            current_up_token = up_token
+            self.state.up_bids.clear()
+            self.state.up_asks.clear()
+            self.state.down_bids.clear()
+            self.state.down_asks.clear()
+            self.log("poly", "Subscribing…")
+            try:
+                async with websockets.connect(
+                    POLY_WS_URL, ping_interval=None, open_timeout=10,
+                    family=socket.AF_INET,
+                ) as ws:
+                    await ws.send(json.dumps({
+                        "assets_ids":             token_ids,
+                        "type":                   "market",
+                        "initial_dump":           True,
+                        "level":                  2,
+                        "custom_feature_enabled": True,
+                    }))
+                    self._set_poly_connected(True)
+                    retry_delay = 3
+                    self.log("poly", "Connected")
+                    while not self._stopped:
+                        if self.state.market and self.state.market.up_token != current_up_token:
+                            break
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=12)
+                        except asyncio.TimeoutError:
+                            await ws.send("PING")
+                            continue
+                        if raw == "PONG":
+                            continue
+                        events = json.loads(raw)
+                        if isinstance(events, dict):
+                            events = [events]
+                        for ev in events:
+                            self._apply_poly_ws_event(ev, up_token, down_token)
+            except Exception as e:
+                self._set_poly_connected(False)
+                self.log("poly", f"Error – {e} (retry in {retry_delay}s)", level="warn")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
+                current_up_token = ""
+
+    def _set_poly_connected(self, ok: bool) -> None:
+        if self.state.poly_connected != ok:
+            self.state.poly_connected = ok
+            self.broadcast({
+                "type": "connection",
+                "ts":   time.time(),
+                "data": {
+                    "pyth": self.state.pyth_connected,
+                    "poly": self.state.poly_connected,
+                    "clob": self.state.clob_authenticated,
+                },
+            })
+
+    def _apply_poly_ws_event(self, ev: dict, up_token: str, down_token: str) -> None:
+        asset = ev.get("asset_id", "")
+        is_up   = (asset == up_token)
+        is_down = (asset == down_token)
+        if not is_up and not is_down:
+            return
+        etype = ev.get("event_type", "")
+
+        if etype == "book":
+            bids = {float(b["price"]): float(b["size"]) for b in ev.get("bids", []) if float(b["size"]) > 0}
+            asks = {float(a["price"]): float(a["size"]) for a in ev.get("asks", []) if float(a["size"]) > 0}
+            if is_up:
+                self.state.up_bids = bids
+                self.state.up_asks = asks
+            else:
+                self.state.down_bids = bids
+                self.state.down_asks = asks
+            self._mark_ob_dirty()
+
+        elif etype == "price_change":
+            price = float(ev.get("price", 0))
+            size  = float(ev.get("size", 0))
+            side  = ev.get("side", "")
+            if is_up:
+                book = self.state.up_bids if side == "BUY" else self.state.up_asks
+            else:
+                book = self.state.down_bids if side == "BUY" else self.state.down_asks
+            if size == 0:
+                book.pop(price, None)
+            else:
+                book[price] = size
+            self._mark_ob_dirty()
+
+        elif etype == "last_trade_price":
+            lp = float(ev.get("price", 0))
+            m = self.state.market
+            if m and lp > 0:
+                if is_up:
+                    m.up_price   = lp
+                    m.down_price = round(1.0 - lp, 4)
+                else:
+                    m.down_price = lp
+                    m.up_price   = round(1.0 - lp, 4)
+                self.broadcast({
+                    "type": "market",
+                    "ts":   time.time(),
+                    "data": {
+                        "slug":       m.slug,
+                        "end_ts":     m.end_ts,
+                        "up_token":   m.up_token,
+                        "down_token": m.down_token,
+                        "up_price":   m.up_price,
+                        "down_price": m.down_price,
+                    },
+                })
+
+    # ── Orderbook coalescing (100 ms) ────────────────────────────────────────
+    def _mark_ob_dirty(self) -> None:
+        self._ob_dirty = True
+        if self._ob_flusher_task is None or self._ob_flusher_task.done():
+            self._ob_flusher_task = asyncio.create_task(self._ob_flusher())
+
+    async def _ob_flusher(self) -> None:
+        await asyncio.sleep(0.1)
+        if not self._ob_dirty:
+            return
+        self._ob_dirty = False
+        s = self.state
+        up_buy    = min(s.up_asks.keys())   if s.up_asks   else 0.0
+        up_sell   = max(s.up_bids.keys())   if s.up_bids   else 0.0
+        down_buy  = min(s.down_asks.keys()) if s.down_asks else 0.0
+        down_sell = max(s.down_bids.keys()) if s.down_bids else 0.0
+        self.broadcast({
+            "type": "orderbook",
+            "ts":   time.time(),
+            "data": {
+                "up_bids":   list(s.up_bids.items()),
+                "up_asks":   list(s.up_asks.items()),
+                "down_bids": list(s.down_bids.items()),
+                "down_asks": list(s.down_asks.items()),
+                "up_buy":    up_buy,
+                "up_sell":   up_sell,
+                "down_buy":  down_buy,
+                "down_sell": down_sell,
+            },
+        })
+
     # ── Worker: Live Chainlink BTC/USD (P_current) ───────────────────────────
     async def _worker_chainlink_live(self) -> None:
         sub = {"action": "subscribe", "subscriptions": [{
@@ -350,6 +511,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_market_loop(),       name="market-loop"))
         self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
         self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))
+        self._tasks.append(asyncio.create_task(self._worker_poly_ws(),          name="poly-ws"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
