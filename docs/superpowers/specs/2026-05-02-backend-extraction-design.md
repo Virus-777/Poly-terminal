@@ -237,7 +237,7 @@ The TUI cannot keep working incrementally — its widgets are the state containe
 
 ## Risks
 
-- **Behavior drift:** moving workers verbatim is the safest path, but the change from "Textual reactive triggers refresh" to "engine mutates state then broadcasts" introduces a new ordering. Mitigation: keep step 2 incremental — one worker at a time, with the TUI still running as a sanity check.
+- **Behavior drift:** moving workers verbatim is the safest path, but the change from "Textual reactive triggers refresh" to "engine mutates state then broadcasts" introduces a new ordering. Mitigation: port workers one at a time with their bodies copied verbatim (no logic edits), and run a regression test against a live market window before deleting the TUI.
 - **WS message volume:** Pyth + orderbook bursts could swamp a slow browser. Mitigation: per-client bounded queues + orderbook coalescing.
 - **Loss of Rich-markup logs:** the TUI's colored log lines were nice. Mitigation: structured `{source, level, msg}` lets the web UI do better coloring than Rich ever did.
 - **CLOB client is sync:** `py-clob-client` runs in `asyncio.to_thread`. Already true today. No change.
