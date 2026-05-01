@@ -18,6 +18,10 @@ def test_infer_level_and_source():
     assert src == "auto"
     assert lvl == "warn"
 
+    src, lvl = _infer_level_and_source("[magenta]PolyWS[/magenta] Connected")
+    assert src == "poly"
+    assert lvl == "info"
+
     src, lvl = _infer_level_and_source("[bold red]✗ BUY UP FAILED[/bold red]")
     assert src is None
     assert lvl == "error"

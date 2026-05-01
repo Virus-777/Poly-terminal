@@ -69,7 +69,7 @@ class EngineState:
 # ── Log helpers ───────────────────────────────────────────────────────────────
 _MARKUP_RE = re.compile(r"\[/?[^\[\]]*\]")
 _KNOWN_SOURCES = {
-    "pyth", "poly", "polyws", "auto", "clob", "market", "chainlink",
+    "pyth", "poly", "auto", "clob", "market", "chainlink",
     "preflight", "approve", "engine",
 }
 
