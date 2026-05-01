@@ -1,28 +1,38 @@
 # BTC 5M Bot
 
-Real-time Polymarket BTC 5-minute trading bot. Headless service — open the bundled
-web UI in a browser to monitor and control it.
+Real-time Polymarket BTC 5-minute trading bot. Headless service with a built-in
+React web UI.
 
-## Setup
+## Production setup
 
 ```bash
 pip install -r requirements.txt
 cp .env.example .env  # fill in PRIVATE_KEY, WALLET_ADDRESS, FUNDER_ADDRESS, SIG_TYPE
+cd web && npm install && npm run build && cd ..
 python server.py
 ```
 
 Then open <http://127.0.0.1:8000>.
 
+## Development setup (hot-reload UI)
+
+In one terminal: `python server.py`
+In another:      `cd web && npm run dev`
+
+Then open <http://127.0.0.1:5173>. Vite proxies `/api` and `/ws` to the FastAPI
+backend on port 8000.
+
 ## Architecture
 
-- `engine.py` — `BotEngine` class. Owns all live state (`EngineState`) and runs the
+- `engine.py` — `BotEngine` class. Owns all live state (`EngineState`) and runs
   Pyth, Polymarket WS, Chainlink, market-poll, CLOB, positions, preflight, and
   auto-trade workers as asyncio tasks.
 - `server.py` — FastAPI app. Mounts `/ws` (typed event stream) and `/api/*` (REST
-  control). Serves `web/` at `/`.
+  control). Serves `web/dist/` at `/` when built.
 - `strategy.py` — auto-trade strategy. Composed into `BotEngine`. No transport.
-- `api.py`, `models.py`, `config.py` — framework-agnostic helpers (HTTP fetches,
-  dataclasses, env var loading).
+- `web/` — React + Vite + TypeScript single-page app. Source under `web/src/`,
+  build output goes to `web/dist/`.
+- `api.py`, `models.py`, `config.py` — framework-agnostic helpers.
 
 ## REST surface (under `/api/`)
 
@@ -44,7 +54,9 @@ typed events stream as state changes:
 `chainlink`, `balance`, `positions`, `orders`, `auto_state`, `log`, `trade`.
 
 See [docs/superpowers/specs/2026-05-02-backend-extraction-design.md](docs/superpowers/specs/2026-05-02-backend-extraction-design.md)
-for full event payload shapes.
+for full event payload shapes and
+[docs/superpowers/specs/2026-05-02-web-ui-design.md](docs/superpowers/specs/2026-05-02-web-ui-design.md)
+for how the frontend consumes them.
 
 ## Configuration
 

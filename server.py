@@ -146,7 +146,13 @@ async def ws_endpoint(ws: WebSocket) -> None:
 
 
 # ── Static files (frontend) ───────────────────────────────────────────────────
-app.mount("/", StaticFiles(directory="web", html=True), name="web")
+import os as _os
+_dist_dir = "web/dist"
+if _os.path.isdir(_dist_dir):
+    app.mount("/", StaticFiles(directory=_dist_dir, html=True), name="web")
+else:
+    print(f"[server] {_dist_dir!s} not found — skipping static mount. "
+          "Run `cd web && npm run build` (or `npm run dev` in another terminal).")
 
 
 def main() -> None:
