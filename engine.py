@@ -1,8 +1,14 @@
 """BotEngine — headless trading core."""
 from __future__ import annotations
 
+import asyncio
+import re
+import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import datetime
+from pathlib import Path
+from typing import Awaitable, Callable, Optional
 
 from config import AUTO_SIZE_DEFAULT
 from models import BtcMarket, OpenOrder, Position
@@ -58,3 +64,154 @@ class EngineState:
     open_orders:  list[OpenOrder] = field(default_factory=list)
     # ── Auto-trade ──────────────────────────────────────────────────────────
     auto: AutoState = field(default_factory=AutoState)
+
+
+# ── Log helpers ───────────────────────────────────────────────────────────────
+_MARKUP_RE = re.compile(r"\[/?[^\[\]]*\]")
+_KNOWN_SOURCES = {
+    "pyth", "poly", "polyws", "auto", "clob", "market", "chainlink",
+    "preflight", "approve", "engine",
+}
+
+
+def _strip_markup(s: str) -> str:
+    """Remove Rich markup tags like [cyan]…[/cyan]."""
+    return _MARKUP_RE.sub("", s)
+
+
+def _infer_level_and_source(raw_msg: str) -> tuple[Optional[str], str]:
+    """Look at the original Rich-markup string and infer (source, level).
+
+    Source: first known tag-name found inside any [color]TAG[/color] segment.
+    Level: keywords in the markup or stripped text.
+    """
+    # Try to find a known source word inside the first markup pair
+    src: Optional[str] = None
+    for m in re.finditer(r"\[([^\[\]/]+)\]([^\[\]]+)\[/[^\[\]]+\]", raw_msg):
+        candidate = m.group(2).strip().lower()
+        if candidate in _KNOWN_SOURCES:
+            src = candidate
+            break
+        # Sometimes the tag wraps a noun like "PolyWS"
+        if candidate.lower() == "polyws":
+            src = "poly"
+            break
+
+    plain = _strip_markup(raw_msg).lower()
+    markup = raw_msg.lower()
+    if "red" in markup or "error" in plain or "failed" in plain or "✗" in plain:
+        lvl = "error"
+    elif "yellow" in markup or "warn" in plain or "missing" in plain:
+        lvl = "warn"
+    else:
+        lvl = "info"
+    return src, lvl
+
+
+# ── Engine ────────────────────────────────────────────────────────────────────
+class BotEngine:
+    """Headless trading core. No HTTP/WebSocket awareness."""
+
+    LOG_BUFFER_SIZE = 500
+
+    def __init__(self) -> None:
+        self.state = EngineState()
+        self._lock = asyncio.Lock()
+        self._tasks: list[asyncio.Task] = []
+        self._subscribers: list[asyncio.Queue] = []
+        self._log_buffer: deque[dict] = deque(maxlen=self.LOG_BUFFER_SIZE)
+        self._started_at: float = 0.0
+        self._stopped: bool = False
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────────
+    async def start(self) -> None:
+        """Launch all worker tasks. Returns immediately; workers run in background."""
+        self._started_at = time.time()
+        # Workers attach themselves in subsequent tasks. For now, start() is a no-op
+        # placeholder. Each worker port (Tasks 5-13) appends its task here.
+        self.log("engine", "BotEngine started")
+
+    async def stop(self) -> None:
+        """Cancel all worker tasks and disconnect subscribers."""
+        self._stopped = True
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._tasks.clear()
+        # Signal subscribers to terminate
+        for q in self._subscribers:
+            try:
+                q.put_nowait({"type": "shutdown", "ts": time.time(), "data": {}})
+            except asyncio.QueueFull:
+                pass
+        self.log("engine", "BotEngine stopped")
+
+    @property
+    def uptime_seconds(self) -> float:
+        return time.time() - self._started_at if self._started_at else 0.0
+
+    # ── Logging ───────────────────────────────────────────────────────────────
+    def log(self, source: str, msg: str, level: str = "info") -> None:
+        """Append a structured log entry, broadcast it, and print to stdout.
+
+        If `source` is empty, infer it from Rich-markup in `msg`.
+        """
+        ts = time.time()
+        if not source:
+            inferred_src, inferred_lvl = _infer_level_and_source(msg)
+            source = inferred_src or "engine"
+            if level == "info":
+                level = inferred_lvl
+        clean = _strip_markup(msg)
+        entry = {"ts": ts, "source": source, "level": level, "msg": clean}
+        self._log_buffer.append(entry)
+        print(f"[{datetime.fromtimestamp(ts).strftime('%H:%M:%S')}] "
+              f"{source:>9}  {clean}")
+        self.broadcast({"type": "log", "ts": ts, "data": entry})
+
+    def log_markup(self, raw_msg: str) -> None:
+        """Backwards-compat for call sites that still pass Rich markup.
+
+        Infers source and level from the markup, then strips and logs.
+        """
+        src, lvl = _infer_level_and_source(raw_msg)
+        self.log(src or "engine", raw_msg, lvl)
+
+    def recent_logs(self) -> list[dict]:
+        return list(self._log_buffer)
+
+    # ── Daily trade log ──────────────────────────────────────────────────────
+    def log_trade(self, msg: str) -> None:
+        """Append a plain-text line to logs/YYYY-MM-DD.log (strips Rich markup)."""
+        try:
+            log_dir = Path("logs")
+            log_dir.mkdir(exist_ok=True)
+            date_str = datetime.now().strftime("%Y-%m-%d")
+            log_path = log_dir / f"{date_str}.log"
+            clean = _strip_markup(msg)
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"{ts}  {clean}\n")
+        except Exception:
+            pass
+
+    # ── Pub/sub (real implementation in Task 4) ──────────────────────────────
+    def broadcast(self, event: dict) -> None:
+        """Fan out an event to every subscriber. Implementation in Task 4."""
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                # drop oldest, then enqueue
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
