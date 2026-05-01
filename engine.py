@@ -749,6 +749,21 @@ class BotEngine(StrategyMixin):
             },
         })
 
+    # ── Worker: auto-trade balance guard (1s tick) ───────────────────────────
+    async def _worker_auto_tick(self) -> None:
+        while not self._stopped:
+            await asyncio.sleep(1)
+            if not self.state.auto.enabled:
+                continue
+            if not CLOB_OK:
+                self._auto_stop("py-clob-client not installed")
+                continue
+            if not self._clob:
+                self.log("auto", "CLOB not ready – check .env", level="warn")
+                continue
+            if self.state.balance >= 0 and self.state.balance < 1.0:
+                self._auto_stop(f"Insufficient balance: ${self.state.balance:.2f}")
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
@@ -761,6 +776,7 @@ class BotEngine(StrategyMixin):
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
         self._tasks.append(asyncio.create_task(self._worker_positions_loop(),   name="positions-loop"))
         self._tasks.append(asyncio.create_task(self._worker_preflight(),        name="preflight"))
+        self._tasks.append(asyncio.create_task(self._worker_auto_tick(),        name="auto-tick"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
