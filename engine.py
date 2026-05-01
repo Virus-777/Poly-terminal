@@ -13,6 +13,7 @@ from typing import Awaitable, Callable, Optional
 
 import httpx
 
+from api import fetch_market
 from config import AUTO_SIZE_DEFAULT, PYTH_BTC_ID, STRAT_MOMENTUM_WINDOW
 from models import BtcMarket, OpenOrder, Position, _btc_slug
 
@@ -197,11 +198,65 @@ class BotEngine:
         if hasattr(self, "_on_price_tick"):
             self._on_price_tick(price, change_2s)
 
+    # ── Worker: Market rotation every 30s ────────────────────────────────────
+    async def _worker_market_loop(self) -> None:
+        last_slug = ""
+        while not self._stopped:
+            slug   = _btc_slug()
+            market = await fetch_market(slug)
+            if market:
+                if slug != last_slug:
+                    self.log("market", slug)
+                    last_slug = slug
+                    await self._on_market_rotation(market)
+                self.state.market = market
+                self.broadcast({
+                    "type": "market",
+                    "ts":   time.time(),
+                    "data": {
+                        "slug":       market.slug,
+                        "end_ts":     market.end_ts,
+                        "up_token":   market.up_token,
+                        "down_token": market.down_token,
+                        "up_price":   market.up_price,
+                        "down_price": market.down_price,
+                    },
+                })
+            else:
+                self.log("market", f"Not found: {slug}", level="warn")
+            await asyncio.sleep(30)
+
+    async def _on_market_rotation(self, market) -> None:
+        async with self._lock:
+            self.state.up_bids.clear()
+            self.state.up_asks.clear()
+            self.state.down_bids.clear()
+            self.state.down_asks.clear()
+            self.state.target_price = 0.0
+            self.state.target_ts    = market.end_ts - 300
+            # Reset auto-trade position state on rotation
+            self.state.auto.holding_up   = None
+            self.state.auto.holding_down = None
+            self.state.auto.buy_count    = 0
+            # Strategy resets prev price for momentum calc
+            self.state.spot_history = []
+        self.broadcast({
+            "type": "chart_history",
+            "ts":   time.time(),
+            "data": {"points": []},
+        })
+        self.broadcast({
+            "type": "auto_state",
+            "ts":   time.time(),
+            "data": _auto_state_dict(self.state.auto),
+        })
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
         self._started_at = time.time()
-        self._tasks.append(asyncio.create_task(self._worker_pyth(), name="pyth"))
+        self._tasks.append(asyncio.create_task(self._worker_pyth(),         name="pyth"))
+        self._tasks.append(asyncio.create_task(self._worker_market_loop(),  name="market-loop"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
@@ -311,3 +366,8 @@ class BotEngine:
                 "logs":  list(self._log_buffer),
             },
         }
+
+
+def _auto_state_dict(a: AutoState) -> dict:
+    from dataclasses import asdict
+    return asdict(a)
