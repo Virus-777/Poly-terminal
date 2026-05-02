@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useStore } from './store';
 import PriceBar from './components/PriceBar';
+import PriceChart from './components/PriceChart';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -31,8 +32,8 @@ export default function App() {
 
       {/* Middle: chart left, right column */}
       <div className="flex-1 grid grid-cols-[1fr_360px] overflow-hidden">
-        <div className="border-r border-border p-3 overflow-hidden">
-          <span className="text-text-dim">PriceChart (Task 9)</span>
+        <div className="border-r border-border overflow-hidden p-3">
+          <PriceChart />
         </div>
         <div className="flex flex-col overflow-y-auto">
           <div className="p-3 border-b border-border">
