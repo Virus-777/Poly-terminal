@@ -4,6 +4,7 @@ import PriceBar from './components/PriceBar';
 import PriceChart from './components/PriceChart';
 import MarketPanel from './components/MarketPanel';
 import OrderBook from './components/OrderBook';
+import AutoTradeForm from './components/AutoTradeForm';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -42,7 +43,7 @@ export default function App() {
             <MarketPanel />
           </div>
           <div className="p-3 border-b border-border">
-            <span className="text-text-dim">AutoTradeForm (Task 12)</span>
+            <AutoTradeForm />
           </div>
           <div className="p-3 border-b border-border">
             <span className="text-text-dim">ManualTradePanel (Task 13)</span>
