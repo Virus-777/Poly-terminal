@@ -7,6 +7,7 @@ import OrderBook from './components/OrderBook';
 import AutoTradeForm from './components/AutoTradeForm';
 import ManualTradePanel from './components/ManualTradePanel';
 import PositionsTable from './components/PositionsTable';
+import OrdersTable from './components/OrdersTable';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -62,7 +63,7 @@ export default function App() {
           <PositionsTable />
         </div>
         <div className="p-3 border-r border-border">
-          <span className="text-text-dim">OrdersTable (Task 15)</span>
+          <OrdersTable />
         </div>
         <div className="p-3">
           <span className="text-text-dim">LogPanel (Task 16)</span>
