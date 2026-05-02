@@ -6,6 +6,7 @@ import MarketPanel from './components/MarketPanel';
 import OrderBook from './components/OrderBook';
 import AutoTradeForm from './components/AutoTradeForm';
 import ManualTradePanel from './components/ManualTradePanel';
+import PositionsTable from './components/PositionsTable';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -58,7 +59,7 @@ export default function App() {
       {/* Bottom: three-column footer */}
       <div className="h-56 grid grid-cols-3 border-t border-border">
         <div className="p-3 border-r border-border">
-          <span className="text-text-dim">PositionsTable (Task 14)</span>
+          <PositionsTable />
         </div>
         <div className="p-3 border-r border-border">
           <span className="text-text-dim">OrdersTable (Task 15)</span>
