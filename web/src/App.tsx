@@ -3,6 +3,7 @@ import { useStore } from './store';
 import PriceBar from './components/PriceBar';
 import PriceChart from './components/PriceChart';
 import MarketPanel from './components/MarketPanel';
+import OrderBook from './components/OrderBook';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -47,7 +48,7 @@ export default function App() {
             <span className="text-text-dim">ManualTradePanel (Task 13)</span>
           </div>
           <div className="p-3 border-b border-border">
-            <span className="text-text-dim">OrderBook (Task 11)</span>
+            <OrderBook />
           </div>
         </div>
       </div>
