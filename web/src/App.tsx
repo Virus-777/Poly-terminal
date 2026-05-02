@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useStore } from './store';
 import PriceBar from './components/PriceBar';
 import PriceChart from './components/PriceChart';
+import MarketPanel from './components/MarketPanel';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -37,7 +38,7 @@ export default function App() {
         </div>
         <div className="flex flex-col overflow-y-auto">
           <div className="p-3 border-b border-border">
-            <span className="text-text-dim">MarketPanel (Task 10)</span>
+            <MarketPanel />
           </div>
           <div className="p-3 border-b border-border">
             <span className="text-text-dim">AutoTradeForm (Task 12)</span>
