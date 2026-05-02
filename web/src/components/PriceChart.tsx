@@ -67,15 +67,22 @@ function ChartCanvas() {
     chartRef.current  = chart;
     seriesRef.current = series;
 
+    let resizeRaf = 0;
     const ro = new ResizeObserver((entries) => {
       const e = entries[0];
       if (!e) return;
-      chart.applyOptions({ width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) });
+      const w = Math.floor(e.contentRect.width);
+      const h = Math.floor(e.contentRect.height);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        chart.applyOptions({ width: w, height: h });
+      });
     });
     ro.observe(containerRef.current);
 
     return () => {
       ro.disconnect();
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       chart.remove();
       chartRef.current  = null;
       seriesRef.current = null;

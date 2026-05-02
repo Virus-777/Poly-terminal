@@ -14,6 +14,9 @@ const HISTORY_RETENTION_SECONDS = 310;
 const LOG_CAP   = 500;
 const TRADE_CAP = 200;
 
+// Module-scope WS cleanup handle. Set by connect(), called by disconnect().
+let stopWs: (() => void) | null = null;
+
 // ── Camel-cased store types ──────────────────────────────────────────────────
 export interface Holding {
   direction:   'UP' | 'DOWN';
@@ -258,6 +261,10 @@ export const useStore = create<State>((set, get) => ({
   },
 
   connect: () => {
+    // Ensure any prior session is fully torn down (idempotent under StrictMode).
+    stopWs?.();
+    stopWs = null;
+
     const url = `ws://${location.host}/ws`;
     let ws: WebSocket | null = null;
     let backoff = 1000;
@@ -288,15 +295,13 @@ export const useStore = create<State>((set, get) => ({
       };
     };
 
-    // Stash the cleanup on the store so disconnect() can reach it
-    (get() as any)._wsClose = () => { stopped = true; ws?.close(); };
+    stopWs = () => { stopped = true; ws?.close(); };
     open();
   },
 
   disconnect: () => {
-    const close = (get() as any)._wsClose as (() => void) | undefined;
-    close?.();
-    (get() as any)._wsClose = undefined;
+    stopWs?.();
+    stopWs = null;
   },
 }));
 
