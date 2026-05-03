@@ -168,6 +168,66 @@ class BotEngine(StrategyMixin):
             pause_secs=STRAT_BREAKER_PAUSE_SEC,
         )
 
+    # ── Strategy v2 helper methods ──────────────────────────────────────
+    def _preflight_ok(self) -> bool:
+        from config import STRAT_AUTO_SIZE
+        if self._clob is None:                  return False
+        if self.state.market is None:           return False
+        if self.state.target_price <= 0:        return False
+        if self.state.balance < STRAT_AUTO_SIZE: return False
+        return True
+
+    def _top_ask_with_depth(self, side: str) -> tuple[float, float]:
+        book = self.state.up_asks if side == "UP" else self.state.down_asks
+        if not book:
+            return (0.0, 0.0)
+        price = min(book.keys())
+        size  = book[price]
+        return (price, price * size)
+
+    def _top_bid(self, side: str) -> float:
+        book = self.state.up_bids if side == "UP" else self.state.down_bids
+        return max(book.keys()) if book else 0.0
+
+    def _iter_holdings_with_bids(self):
+        if self.state.auto.holding_up is not None:
+            yield (self.state.auto.holding_up, self._top_bid("UP"))
+        if self.state.auto.holding_down is not None:
+            yield (self.state.auto.holding_down, self._top_bid("DOWN"))
+
+    def _book_sane(self) -> bool:
+        from config import STRAT_BOOK_PAR_MIN, STRAT_BOOK_PAR_MAX
+        up_ask, _ = self._top_ask_with_depth("UP")
+        dn_ask, _ = self._top_ask_with_depth("DOWN")
+        if up_ask <= 0.0 or dn_ask <= 0.0:
+            return False
+        par = up_ask + dn_ask
+        if par < STRAT_BOOK_PAR_MIN or par > STRAT_BOOK_PAR_MAX:
+            return False
+        # Need >= 30s of spot history for vol estimator.
+        if len(self.state.spot_history) < 2:
+            return False
+        first_ts = self.state.spot_history[0][0]
+        last_ts  = self.state.spot_history[-1][0]
+        if (last_ts - first_ts) < 30.0:
+            return False
+        return True
+
+    def _side_eligible(self, side: str, ask: float, depth_usd: float, T: float) -> bool:
+        from config import (
+            STRAT_MAX_ENTRY_PRICE, STRAT_MIN_BOOK_DEPTH,
+            STRAT_T_ENTRY_MIN, STRAT_T_ENTRY_MAX,
+        )
+        if side == "UP" and self.state.auto.holding_up is not None:    return False
+        if side == "DOWN" and self.state.auto.holding_down is not None: return False
+        # Hedge OFF: holding the other side blocks new entry.
+        if side == "UP" and self.state.auto.holding_down is not None:  return False
+        if side == "DOWN" and self.state.auto.holding_up is not None:  return False
+        if ask <= 0.0 or ask > STRAT_MAX_ENTRY_PRICE:                  return False
+        if depth_usd < STRAT_MIN_BOOK_DEPTH:                           return False
+        if T < STRAT_T_ENTRY_MIN or T > STRAT_T_ENTRY_MAX:             return False
+        return True
+
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
         url = f"https://hermes.pyth.network/v2/updates/price/stream?ids[]={PYTH_BTC_ID}"
