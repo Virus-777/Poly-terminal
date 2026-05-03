@@ -42,4 +42,56 @@ def test_daily_pnl_killed_returns_bool_not_truthy_value():
     assert p.killed() is True
 
 
+from strategy_risk import CircuitBreaker
+
+
+def test_breaker_starts_unpaused():
+    b = CircuitBreaker(loss_limit=5, pause_secs=60.0, time_fn=lambda: 1000.0)
+    assert b.paused() is False
+
+
+def test_breaker_winners_reset_consec_count():
+    t = [1000.0]
+    b = CircuitBreaker(loss_limit=5, pause_secs=60.0, time_fn=lambda: t[0])
+    for _ in range(4):
+        b.on_close(-0.20)
+    b.on_close(+0.50)        # winner → reset
+    b.on_close(-0.20)        # only 1 consec loss now
+    assert b.paused() is False
+
+
+def test_breaker_trips_at_exactly_loss_limit():
+    t = [1000.0]
+    b = CircuitBreaker(loss_limit=5, pause_secs=60.0, time_fn=lambda: t[0])
+    for _ in range(4):
+        b.on_close(-0.20)
+    assert b.paused() is False
+    b.on_close(-0.20)        # 5th consec loss → trip
+    assert b.paused() is True
+
+
+def test_breaker_pause_clears_after_pause_secs():
+    t = [1000.0]
+    b = CircuitBreaker(loss_limit=5, pause_secs=60.0, time_fn=lambda: t[0])
+    for _ in range(5):
+        b.on_close(-0.20)
+    assert b.paused() is True
+    t[0] = 1059.9
+    assert b.paused() is True
+    t[0] = 1060.1
+    assert b.paused() is False
+
+
+def test_breaker_resets_consec_after_tripping():
+    # After trip, consec count resets so we don't immediately re-trip.
+    t = [1000.0]
+    b = CircuitBreaker(loss_limit=5, pause_secs=60.0, time_fn=lambda: t[0])
+    for _ in range(5):
+        b.on_close(-0.20)    # trips
+    t[0] = 1100.0            # past pause
+    assert b.paused() is False
+    b.on_close(-0.20)
+    assert b.paused() is False    # only 1 consec since trip
+
+
 import pytest  # placed at bottom so this file is concise
