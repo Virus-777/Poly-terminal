@@ -36,7 +36,7 @@ from config import (
 
 from strategy_pricing import compute_fair, compute_sigma
 from strategy_signals import (
-    EntryGates, ExitGates, ExitDecision,
+    EntryGates, ExitGates,
     should_enter, should_exit,
 )
 
@@ -112,6 +112,10 @@ class StrategyMixin:
     async def _check_main_signal(self, btc_price: float, _change_2s_unused: float) -> None:
         """Strategy v2: fair-value latency scalper. Per-tick orchestrator."""
         self.state.auto.signal_pending = False
+        # INVARIANT: Do not introduce awaits between this line and the
+        # _place_buy/_place_sell calls below. The busy/signal_pending
+        # interlock relies on the orchestrator being synchronous up to
+        # the point where _place_* sets auto.busy = True.
 
         if not self.state.auto.enabled:
             return

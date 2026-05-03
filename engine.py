@@ -29,7 +29,6 @@ from config import (
     PRIVATE_KEY,
     PYTH_BTC_ID,
     SIG_TYPE,
-    STRAT_MOMENTUM_WINDOW,
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
@@ -213,21 +212,6 @@ class BotEngine(StrategyMixin):
             return False
         return True
 
-    def _side_eligible(self, side: str, ask: float, depth_usd: float, T: float) -> bool:
-        from config import (
-            STRAT_MAX_ENTRY_PRICE, STRAT_MIN_BOOK_DEPTH,
-            STRAT_T_ENTRY_MIN, STRAT_T_ENTRY_MAX,
-        )
-        if side == "UP" and self.state.auto.holding_up is not None:    return False
-        if side == "DOWN" and self.state.auto.holding_down is not None: return False
-        # Hedge OFF: holding the other side blocks new entry.
-        if side == "UP" and self.state.auto.holding_down is not None:  return False
-        if side == "DOWN" and self.state.auto.holding_up is not None:  return False
-        if ask <= 0.0 or ask > STRAT_MAX_ENTRY_PRICE:                  return False
-        if depth_usd < STRAT_MIN_BOOK_DEPTH:                           return False
-        if T < STRAT_T_ENTRY_MIN or T > STRAT_T_ENTRY_MAX:             return False
-        return True
-
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
         url = f"https://hermes.pyth.network/v2/updates/price/stream?ids[]={PYTH_BTC_ID}"
@@ -286,10 +270,10 @@ class BotEngine(StrategyMixin):
             "data": {"price": price, "prev": prev},
         })
 
-        # Compute momentum over configured window (used by strategy in Task 13)
+        # 2-second momentum (legacy; passed through but unused by Strategy v2).
         _p2s = next(
             (p for t, p in reversed(self.state.spot_history)
-             if now - t >= STRAT_MOMENTUM_WINDOW),
+             if now - t >= 2.0),
             None,
         )
         change_2s = (price - _p2s) if _p2s is not None else 0.0

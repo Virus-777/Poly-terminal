@@ -12,14 +12,6 @@ SIG_TYPE     = int(os.getenv("SIG_TYPE", "0"))
 
 # ── Strategy parameters ───────────────────────────────────────────────────────
 AUTO_SIZE_DEFAULT        = float(os.getenv("AUTO_SIZE",                "5.0"))
-STRAT_DELTA_THRESHOLD    = float(os.getenv("STRAT_DELTA_THRESHOLD",    "100"))
-STRAT_MOMENTUM_THRESHOLD = float(os.getenv("STRAT_MOMENTUM_THRESHOLD", "1.5"))
-STRAT_MOMENTUM_WINDOW    = float(os.getenv("STRAT_MOMENTUM_WINDOW",    "2"))
-STRAT_PRICE_CAP          = float(os.getenv("STRAT_PRICE_CAP",          "0.85"))
-STRAT_PROFIT_TARGET      = float(os.getenv("STRAT_PROFIT_TARGET",      "0.05"))
-STRAT_LAST_WINDOW_SECS   = float(os.getenv("STRAT_LAST_WINDOW_SECS",   "10"))
-STRAT_LAST_WINDOW_PRICE  = float(os.getenv("STRAT_LAST_WINDOW_PRICE",  "0.93"))
-STRAT_IDLE_BELOW_SECS    = float(os.getenv("STRAT_IDLE_BELOW_SECS",    "30"))
 
 # ── Strategy v2 (fair-value latency scalper) ─────────────────────────────────
 STRAT_AUTO_SIZE          = float(os.getenv("STRAT_AUTO_SIZE",          "1.50"))

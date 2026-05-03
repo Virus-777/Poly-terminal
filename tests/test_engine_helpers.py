@@ -132,13 +132,3 @@ def test_book_sane_rejects_when_history_too_short():
     assert eng._book_sane() is False
 
 
-def test_side_eligible_passes():
-    eng = _make_engine_with_market()
-    eng.state.up_asks = {0.65: 10.0}
-    assert eng._side_eligible("UP", 0.65, 6.5, 150.0) is True
-
-
-def test_side_eligible_blocks_when_holding_this_side():
-    eng = _make_engine_with_market()
-    eng.state.auto.holding_up = Holding("UP", "0xup", 0.50, 3.0, "01-01 00:00")
-    assert eng._side_eligible("UP", 0.65, 6.5, 150.0) is False

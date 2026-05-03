@@ -62,20 +62,20 @@ for how the frontend consumes them.
 
 All env vars live in `.env`:
 
-| Var                          | Default       | Purpose                              |
-|------------------------------|---------------|--------------------------------------|
-| `PRIVATE_KEY`                | —             | EOA private key for signing orders   |
-| `WALLET_ADDRESS`             | —             | EOA address                          |
-| `FUNDER_ADDRESS`             | `WALLET_ADDR` | Polymarket proxy/funder              |
-| `SIG_TYPE`                   | `0`           | 0 = EOA, 1 = Email proxy, 2 = Browser proxy |
-| `SERVER_HOST`                | `127.0.0.1`   | Bind address                         |
-| `SERVER_PORT`                | `8000`        | Bind port                            |
-| `AUTO_SIZE`                  | `5.0`         | Default auto-trade USDC size         |
-| `STRAT_DELTA_THRESHOLD`      | `100`         | Δ to immediately enter direction     |
-| `STRAT_MOMENTUM_THRESHOLD`   | `1.5`         | 2-second momentum trigger ($)        |
-| `STRAT_MOMENTUM_WINDOW`      | `2`           | Momentum lookback window (s)         |
-| `STRAT_PRICE_CAP`            | `0.85`        | Max share price to enter             |
-| `STRAT_PROFIT_TARGET`        | `0.05`        | Profit cents to exit                 |
-| `STRAT_LAST_WINDOW_SECS`     | `10`          | Late-window rule cutoff (s)          |
-| `STRAT_LAST_WINDOW_PRICE`    | `0.93`        | Late-window minimum share price      |
-| `STRAT_IDLE_BELOW_SECS`      | `30`          | Below this, skip momentum entries    |
+| Var               | Default       | Purpose                                       |
+|-------------------|---------------|-----------------------------------------------|
+| `PRIVATE_KEY`     | —             | EOA private key for signing orders            |
+| `WALLET_ADDRESS`  | —             | EOA address                                   |
+| `FUNDER_ADDRESS`  | `WALLET_ADDR` | Polymarket proxy/funder                       |
+| `SIG_TYPE`        | `0`           | 0 = EOA, 1 = Email proxy, 2 = Browser proxy   |
+| `SERVER_HOST`     | `127.0.0.1`   | Bind address                                  |
+| `SERVER_PORT`     | `8000`        | Bind port                                     |
+| `AUTO_SIZE`       | `5.0`         | Default manual-trade USDC size (UI default)   |
+
+## Strategy
+
+The auto-trade strategy is the **fair-value latency scalper** (Strategy v2),
+documented in [strategy.md](strategy.md). It is configured exclusively through
+`STRAT_*` environment variables — see [`.env.example`](.env.example) for the
+user-tunable knobs (size, TP/SL, min edge, daily kill switch, paper mode) and
+`config.py` for the full set of defaults.
