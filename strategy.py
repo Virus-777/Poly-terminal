@@ -10,23 +10,34 @@ from typing import Optional
 
 from config import (
     AssetType,
-    AUTO_SIZE_DEFAULT,
     BalanceAllowanceParams,
     CLOB_OK,
     MarketOrderArgs,
     OrderArgs,
     OrderType,
     OUTCOME_TOKEN_DECIMALS,
-    STRAT_DELTA_THRESHOLD,
-    STRAT_IDLE_BELOW_SECS,
-    STRAT_LAST_WINDOW_PRICE,
-    STRAT_LAST_WINDOW_SECS,
-    STRAT_MOMENTUM_THRESHOLD,
-    STRAT_MOMENTUM_WINDOW,
-    STRAT_PRICE_CAP,
-    STRAT_PROFIT_TARGET,
+    STRAT_AUTO_SIZE,
+    STRAT_DEEP_ITM_THRESHOLD,
+    STRAT_MIN_EDGE,
+    STRAT_MAX_ENTRY_PRICE,
+    STRAT_MIN_BOOK_DEPTH,
+    STRAT_SIGMA_CEIL,
+    STRAT_SIGMA_FALLBACK,
+    STRAT_SIGMA_FLOOR,
+    STRAT_SIGMA_LOOKBACK_SEC,
+    STRAT_SL_PER_SHARE,
+    STRAT_TP_PER_SHARE,
+    STRAT_T_ENTRY_MAX,
+    STRAT_T_ENTRY_MIN,
+    STRAT_T_TIMEOUT_EXIT,
     _BUY,
     _SELL,
+)
+
+from strategy_pricing import compute_fair, compute_sigma
+from strategy_signals import (
+    EntryGates, ExitGates,
+    should_enter, should_exit,
 )
 
 
@@ -98,109 +109,112 @@ class StrategyMixin:
         asyncio.ensure_future(self._check_main_signal(price, change_2s))
 
     # ── Main signal check (every Pyth tick ~400ms) ───────────────────────────
-    async def _check_main_signal(self, btc_price: float, change_2s: float) -> None:
+    async def _check_main_signal(self, btc_price: float, _change_2s_unused: float) -> None:
+        """Strategy v2: fair-value latency scalper. Per-tick orchestrator."""
         self.state.auto.signal_pending = False
-        THRESHOLD    = STRAT_MOMENTUM_THRESHOLD
-        PRICE_CAP    = STRAT_PRICE_CAP
-        PROFIT_TICKS = STRAT_PROFIT_TARGET
+        # INVARIANT: Do not introduce awaits between this line and the
+        # _place_buy/_place_sell calls below. The busy/signal_pending
+        # interlock relies on the orchestrator being synchronous up to
+        # the point where _place_* sets auto.busy = True.
+
+        if not self.state.auto.enabled:
+            return
+        if not CLOB_OK:
+            return
+        if not self._preflight_ok():
+            return
 
         m = self.state.market
-        if not m or not CLOB_OK or not self._clob:
-            return
         T = m.end_ts - time.time()
-        if T <= 0 or T > 300:
+        if T <= 0:
             return
 
-        if self.state.balance >= 0 and self.state.balance < 1.0:
-            self._auto_stop(f"Insufficient balance: ${self.state.balance:.2f}")
-            return
+        # ── 1. Compute σ and fair values ────────────────────────────────
+        now = time.time()
+        sigma = compute_sigma(
+            self.state.spot_history,
+            lookback_secs=STRAT_SIGMA_LOOKBACK_SEC,
+            now=now,
+            fallback=STRAT_SIGMA_FALLBACK,
+            floor=STRAT_SIGMA_FLOOR,
+            ceil=STRAT_SIGMA_CEIL,
+        )
+        fair_up = compute_fair(btc_price, self.state.target_price, T, sigma)
+        fair_dn = 1.0 - fair_up
+        self.state.auto.sigma_per_sec = sigma
+        self.state.auto.last_fair_up  = fair_up
+        self.state.auto.last_fair_dn  = fair_dn
 
-        size = self.state.auto.size if self.state.auto.size > 0 else AUTO_SIZE_DEFAULT
-
-        if self.state.balance >= 0 and self.state.balance < size:
-            self._auto_stop(f"Insufficient balance ${self.state.balance:.2f} < ${size:.2f}")
-            return
-
-        order_type = self.state.auto.order_type
-        target = self.state.target_price
-
-        up_ask  = min(self.state.up_asks.keys())  if self.state.up_asks  else 0.0
-        up_bid  = max(self.state.up_bids.keys())  if self.state.up_bids  else 0.0
-        dn_ask  = min(self.state.down_asks.keys()) if self.state.down_asks else 0.0
-        dn_bid  = max(self.state.down_bids.keys()) if self.state.down_bids else 0.0
-
-        # ── Exit checks (T > 30s only, always before entry/delta) ────────────
-        if T > STRAT_IDLE_BELOW_SECS:
-            holding_up = self.state.auto.holding_up
-            if holding_up and up_bid:
-                momentum_exit = (change_2s < -THRESHOLD and up_bid > holding_up.entry_price)
-                profit_exit   = (up_bid - holding_up.entry_price) >= PROFIT_TICKS
-                if momentum_exit or profit_exit:
-                    reason = "ProfitTarget" if profit_exit else "MomRev"
-                    await self._place_sell(
-                        "UP", m.up_token, up_bid, holding_up.shares, order_type, reason,
-                    )
-            holding_down = self.state.auto.holding_down
-            if holding_down and dn_bid:
-                momentum_exit = (change_2s > THRESHOLD and dn_bid > holding_down.entry_price)
-                profit_exit   = (dn_bid - holding_down.entry_price) >= PROFIT_TICKS
-                if momentum_exit or profit_exit:
-                    reason = "ProfitTarget" if profit_exit else "MomRev"
-                    await self._place_sell(
-                        "DOWN", m.down_token, dn_bid, holding_down.shares, order_type, reason,
-                    )
-
-        if btc_price <= 0:
-            return
-
-        # ── High-priority Δ ≥ STRAT_DELTA_THRESHOLD ─────────────────────────
-        if target and self.state.auto.buy_count < 3:
-            delta = btc_price - target
-            if delta > STRAT_DELTA_THRESHOLD and not self.state.auto.holding_up and up_ask:
-                await self._place_buy(
-                    "UP", m.up_token, up_ask, size, order_type, f"Delta+{STRAT_DELTA_THRESHOLD:.0f}",
-                )
-                return
-            if delta < -STRAT_DELTA_THRESHOLD and not self.state.auto.holding_down and dn_ask:
-                await self._place_buy(
-                    "DOWN", m.down_token, dn_ask, size, order_type, f"Delta-{STRAT_DELTA_THRESHOLD:.0f}",
+        # ── 2. Check exits FIRST (one action per tick) ───────────────────
+        exit_gates = ExitGates(
+            tp_per_share=STRAT_TP_PER_SHARE,
+            sl_per_share=STRAT_SL_PER_SHARE,
+            deep_itm_threshold=STRAT_DEEP_ITM_THRESHOLD,
+            t_timeout_exit=STRAT_T_TIMEOUT_EXIT,
+        )
+        for holding, top_bid in self._iter_holdings_with_bids():
+            decision = should_exit(
+                entry_price=holding.entry_price,
+                top_bid=top_bid,
+                T=T,
+                gates=exit_gates,
+            )
+            if decision is not None:
+                await self._place_sell(
+                    holding.direction, holding.token,
+                    decision.sell_price, holding.shares,
+                    "FOK", decision.reason,
                 )
                 return
 
-        # ── Last-10s rule ────────────────────────────────────────────────────
-        if T <= STRAT_LAST_WINDOW_SECS:
-            if not target or btc_price <= 0:
-                return
-            if btc_price > target:
-                if (not self.state.auto.holding_up
-                        and up_ask and up_ask > STRAT_LAST_WINDOW_PRICE):
-                    await self._place_buy(
-                        "UP", m.up_token, up_ask, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s",
-                    )
-            elif btc_price < target:
-                if (not self.state.auto.holding_down
-                        and dn_ask and dn_ask > STRAT_LAST_WINDOW_PRICE):
-                    await self._place_buy(
-                        "DOWN", m.down_token, dn_ask, size, order_type, f"Last{STRAT_LAST_WINDOW_SECS:.0f}s",
-                    )
+        # ── 3. Risk gates ────────────────────────────────────────────────
+        if self._daily_pnl.killed():
+            self._auto_stop(f"Daily kill -${self._daily_pnl.kill_threshold:.0f} hit")
+            return
+        if self._breaker.paused():
             return
 
-        # ── Idle zone: 10s < T < 30s ─────────────────────────────────────────
-        if T < STRAT_IDLE_BELOW_SECS:
+        # ── 4. Spread / liquidity sanity ─────────────────────────────────
+        if not self._book_sane():
             return
 
-        # ── Momentum entries ─────────────────────────────────────────────────
-        if self.state.auto.buy_count >= 3 or not target:
+        # ── 5. Compute edges; pick best side ─────────────────────────────
+        up_ask, up_depth = self._top_ask_with_depth("UP")
+        dn_ask, dn_depth = self._top_ask_with_depth("DOWN")
+        entry_gates = EntryGates(
+            min_edge=STRAT_MIN_EDGE,
+            max_entry_price=STRAT_MAX_ENTRY_PRICE,
+            min_book_depth=STRAT_MIN_BOOK_DEPTH,
+            t_entry_min=STRAT_T_ENTRY_MIN,
+            t_entry_max=STRAT_T_ENTRY_MAX,
+        )
+
+        candidates: list[tuple[str, float, float, str]] = []
+        if should_enter(
+            fair=fair_up, ask=up_ask, depth_usd=up_depth, T=T,
+            has_this_side=self.state.auto.holding_up is not None,
+            has_other_side=self.state.auto.holding_down is not None,
+            gates=entry_gates,
+        ):
+            candidates.append(("UP", fair_up - up_ask, up_ask, m.up_token))
+
+        if should_enter(
+            fair=fair_dn, ask=dn_ask, depth_usd=dn_depth, T=T,
+            has_this_side=self.state.auto.holding_down is not None,
+            has_other_side=self.state.auto.holding_up is not None,
+            gates=entry_gates,
+        ):
+            candidates.append(("DOWN", fair_dn - dn_ask, dn_ask, m.down_token))
+
+        if not candidates:
             return
 
-        if (btc_price > target and change_2s > THRESHOLD
-                and not self.state.auto.holding_up
-                and up_ask and up_ask <= PRICE_CAP):
-            await self._place_buy("UP", m.up_token, up_ask, size, order_type, "Accel")
-        elif (btc_price < target and change_2s < -THRESHOLD
-                and not self.state.auto.holding_down
-                and dn_ask and dn_ask <= PRICE_CAP):
-            await self._place_buy("DOWN", m.down_token, dn_ask, size, order_type, "Accel")
+        # ── 6. Pick highest-edge side and enter ─────────────────────────
+        side, edge, ask, token_id = max(candidates, key=lambda c: c[1])
+        label = f"FV+{edge*100:.1f}c"
+        await self._place_buy(
+            side, token_id, ask, STRAT_AUTO_SIZE, "FOK", label,
+        )
 
     # ── Place buy ────────────────────────────────────────────────────────────
     async def _place_buy(
@@ -313,6 +327,13 @@ class StrategyMixin:
                 self._submit_order, token_id, direction, order_type, price_arg, size, _SELL,
             )
             if ok:
+                # P&L accounting for kill-switch and circuit breaker.
+                pnl_usd = (token_price - entry) * size
+                self._daily_pnl.add(pnl_usd)
+                self._breaker.on_close(pnl_usd)
+                self.state.auto.realized_pnl_today = self._daily_pnl.realized
+                self.state.auto.daily_killed       = self._daily_pnl.killed()
+
                 if direction == "UP":
                     self.state.auto.holding_up = None
                 else:
@@ -371,6 +392,17 @@ class StrategyMixin:
         self, token_id: str, direction: str, order_type: str,
         price: Optional[float], size: float, side: str,
     ) -> tuple[bool, Optional[str]]:
+        # Paper mode: simulate a successful fill at the requested price.
+        from config import STRAT_PAPER_MODE
+        if STRAT_PAPER_MODE:
+            side_label = "BUY" if side == _BUY else "SELL"
+            sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
+            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} price={price}")
+            self.log_trade(
+                f"📝 PAPER {side_label} {direction}  size={sz_log}  price={price}"
+            )
+            return True, None
+
         side_label = "BUY" if side == _BUY else "SELL"
         work_size  = size
         for attempt in range(2):

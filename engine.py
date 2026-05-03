@@ -29,7 +29,6 @@ from config import (
     PRIVATE_KEY,
     PYTH_BTC_ID,
     SIG_TYPE,
-    STRAT_MOMENTUM_WINDOW,
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
@@ -55,6 +54,12 @@ class AutoState:
     buy_count:      int   = 0
     holding_up:     Optional[Holding] = None
     holding_down:   Optional[Holding] = None
+    # ── Strategy v2 telemetry ────────────────────────────────────────────
+    realized_pnl_today: float = 0.0
+    daily_killed:       bool  = False
+    sigma_per_sec:      float = 0.0
+    last_fair_up:       float = 0.0
+    last_fair_dn:       float = 0.0
 
 
 @dataclass
@@ -149,6 +154,64 @@ class BotEngine(StrategyMixin):
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
 
+        # ── Strategy v2 risk state ──────────────────────────────────────
+        from config import (
+            STRAT_DAILY_KILL_USD,
+            STRAT_CONSEC_LOSS_LIMIT,
+            STRAT_BREAKER_PAUSE_SEC,
+        )
+        from strategy_risk import DailyPnL, CircuitBreaker
+        self._daily_pnl = DailyPnL(kill_threshold=STRAT_DAILY_KILL_USD)
+        self._breaker   = CircuitBreaker(
+            loss_limit=STRAT_CONSEC_LOSS_LIMIT,
+            pause_secs=STRAT_BREAKER_PAUSE_SEC,
+        )
+
+    # ── Strategy v2 helper methods ──────────────────────────────────────
+    def _preflight_ok(self) -> bool:
+        from config import STRAT_AUTO_SIZE
+        if self._clob is None:                  return False
+        if self.state.market is None:           return False
+        if self.state.target_price <= 0:        return False
+        if self.state.balance < STRAT_AUTO_SIZE: return False
+        return True
+
+    def _top_ask_with_depth(self, side: str) -> tuple[float, float]:
+        book = self.state.up_asks if side == "UP" else self.state.down_asks
+        if not book:
+            return (0.0, 0.0)
+        price = min(book.keys())
+        size  = book[price]
+        return (price, price * size)
+
+    def _top_bid(self, side: str) -> float:
+        book = self.state.up_bids if side == "UP" else self.state.down_bids
+        return max(book.keys()) if book else 0.0
+
+    def _iter_holdings_with_bids(self):
+        if self.state.auto.holding_up is not None:
+            yield (self.state.auto.holding_up, self._top_bid("UP"))
+        if self.state.auto.holding_down is not None:
+            yield (self.state.auto.holding_down, self._top_bid("DOWN"))
+
+    def _book_sane(self) -> bool:
+        from config import STRAT_BOOK_PAR_MIN, STRAT_BOOK_PAR_MAX
+        up_ask, _ = self._top_ask_with_depth("UP")
+        dn_ask, _ = self._top_ask_with_depth("DOWN")
+        if up_ask <= 0.0 or dn_ask <= 0.0:
+            return False
+        par = up_ask + dn_ask
+        if par < STRAT_BOOK_PAR_MIN or par > STRAT_BOOK_PAR_MAX:
+            return False
+        # Need >= 30s of spot history for vol estimator.
+        if len(self.state.spot_history) < 2:
+            return False
+        first_ts = self.state.spot_history[0][0]
+        last_ts  = self.state.spot_history[-1][0]
+        if (last_ts - first_ts) < 30.0:
+            return False
+        return True
+
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
         url = f"https://hermes.pyth.network/v2/updates/price/stream?ids[]={PYTH_BTC_ID}"
@@ -207,10 +270,10 @@ class BotEngine(StrategyMixin):
             "data": {"price": price, "prev": prev},
         })
 
-        # Compute momentum over configured window (used by strategy in Task 13)
+        # 2-second momentum (legacy; passed through but unused by Strategy v2).
         _p2s = next(
             (p for t, p in reversed(self.state.spot_history)
-             if now - t >= STRAT_MOMENTUM_WINDOW),
+             if now - t >= 2.0),
             None,
         )
         change_2s = (price - _p2s) if _p2s is not None else 0.0
@@ -247,6 +310,55 @@ class BotEngine(StrategyMixin):
 
     async def _on_market_rotation(self, market) -> None:
         async with self._lock:
+            # ── Settle any held positions BEFORE clearing them. ──────────
+            # When a position is held to resolution (deep-ITM hold), the
+            # window rotates and Polymarket settles the binary at $1 (win)
+            # or $0 (loss). We approximate the resolution using the last
+            # Pyth tick vs the window's openPrice (target_price). If
+            # target_price was never populated for this window we cannot
+            # settle reliably and skip the credit (defensive guard).
+            btc_price    = self.state.btc_price
+            target_price = self.state.target_price
+            holdings = []
+            if self.state.auto.holding_up is not None:
+                holdings.append(self.state.auto.holding_up)
+            if self.state.auto.holding_down is not None:
+                holdings.append(self.state.auto.holding_down)
+            for holding in holdings:
+                if target_price <= 0.0:
+                    self.log(
+                        "auto",
+                        f"⏰ {holding.direction} resolved but target_price=0 "
+                        f"— skipping P&L credit (entry={holding.entry_price:.3f}, "
+                        f"shares={holding.shares:.2f})",
+                        level="warn",
+                    )
+                    continue
+                # Polymarket resolves UP=YES on BTC_END >= BTC_START (ties go to UP).
+                if holding.direction == "UP":
+                    settle_value_per_share = 1.0 if btc_price >= target_price else 0.0
+                else:  # DOWN
+                    settle_value_per_share = 1.0 if btc_price < target_price else 0.0
+                pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares
+                self._daily_pnl.add(pnl_usd)
+                self._breaker.on_close(pnl_usd)
+                self.state.auto.realized_pnl_today = self._daily_pnl.realized
+                self.state.auto.daily_killed       = self._daily_pnl.killed()
+                outcome = "WIN" if settle_value_per_share > 0.0 else "LOSS"
+                self.log(
+                    "auto",
+                    f"⏰ {holding.direction} resolved {outcome} "
+                    f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
+                )
+                self._emit_trade(
+                    action="sell",
+                    direction=holding.direction,
+                    reason="Resolution",
+                    price=settle_value_per_share,
+                    size=holding.shares,
+                    status="confirmed",
+                )
+
             self.state.up_bids.clear()
             self.state.up_asks.clear()
             self.state.down_bids.clear()
@@ -257,13 +369,9 @@ class BotEngine(StrategyMixin):
             self.state.auto.holding_up   = None
             self.state.auto.holding_down = None
             self.state.auto.buy_count    = 0
-            # Strategy resets prev price for momentum calc
-            self.state.spot_history = []
-        self.broadcast({
-            "type": "chart_history",
-            "ts":   time.time(),
-            "data": {"points": []},
-        })
+            # spot_history is intentionally NOT cleared so the chart line
+            # carries continuously across the 5-minute market boundary.
+            # The 310-second retention in _worker_pyth keeps it bounded.
         self.broadcast({
             "type": "auto_state",
             "ts":   time.time(),
@@ -883,11 +991,14 @@ class BotEngine(StrategyMixin):
     def snapshot(self) -> dict:
         """Build a one-shot snapshot of the full engine state for new subscribers."""
         from dataclasses import asdict
+        state = asdict(self.state)
+        # asdict only walks fields, so it drops Position.pnl / pnl_pct (@property).
+        state["positions"] = [self._position_to_dict(p) for p in self.state.positions]
         return {
             "type": "snapshot",
             "ts":   time.time(),
             "data": {
-                "state": asdict(self.state),
+                "state": state,
                 "logs":  list(self._log_buffer),
             },
         }
