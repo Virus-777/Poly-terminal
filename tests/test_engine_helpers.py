@@ -55,6 +55,16 @@ def test_preflight_blocks_when_balance_below_size():
     assert eng._preflight_ok() is False
 
 
+def test_preflight_paper_mode_bypasses_balance_gate(monkeypatch):
+    # Paper mode must let the strategy run end-to-end even when the real
+    # wallet has no USDC — fills are synthesized in _submit_order.
+    import config
+    monkeypatch.setattr(config, "STRAT_PAPER_MODE", True)
+    eng = _make_engine_with_market()
+    eng.state.balance = 0.0
+    assert eng._preflight_ok() is True
+
+
 def test_top_ask_with_depth_returns_min_ask_and_dollar_depth():
     eng = _make_engine_with_market()
     eng.state.up_asks = {0.65: 10.0, 0.70: 5.0}    # top ask = 0.65
