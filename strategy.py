@@ -388,6 +388,17 @@ class StrategyMixin:
         self, token_id: str, direction: str, order_type: str,
         price: Optional[float], size: float, side: str,
     ) -> tuple[bool, Optional[str]]:
+        # Paper mode: simulate a successful fill at the requested price.
+        from config import STRAT_PAPER_MODE
+        if STRAT_PAPER_MODE:
+            side_label = "BUY" if side == _BUY else "SELL"
+            sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
+            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} price={price}")
+            self.log_trade(
+                f"📝 PAPER {side_label} {direction}  size={sz_log}  price={price}"
+            )
+            return True, None
+
         side_label = "BUY" if side == _BUY else "SELL"
         work_size  = size
         for attempt in range(2):
