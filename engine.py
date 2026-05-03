@@ -859,6 +859,7 @@ class BotEngine(StrategyMixin):
 
     # ── Worker: auto-trade balance guard (1s tick) ───────────────────────────
     async def _worker_auto_tick(self) -> None:
+        from config import STRAT_PAPER_MODE
         while not self._stopped:
             await asyncio.sleep(1)
             if not self.state.auto.enabled:
@@ -868,6 +869,9 @@ class BotEngine(StrategyMixin):
                 continue
             if not self._clob:
                 self.log("auto", "CLOB not ready – check .env", level="warn")
+                continue
+            # Paper mode: no real USDC required.
+            if STRAT_PAPER_MODE:
                 continue
             if self.state.balance >= 0 and self.state.balance < 1.0:
                 self._auto_stop(f"Insufficient balance: ${self.state.balance:.2f}")
