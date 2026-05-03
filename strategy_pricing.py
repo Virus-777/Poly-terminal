@@ -7,3 +7,25 @@ import math
 def binary_norm_cdf(d: float) -> float:
     """Standard normal CDF. Φ(d) = 0.5 * (1 + erf(d / sqrt(2)))."""
     return 0.5 * (1.0 + math.erf(d / math.sqrt(2.0)))
+
+
+def compute_fair(btc: float, target: float, T: float, sigma: float) -> float:
+    """Fair-value of UP-side binary outcome at window close.
+
+    Uses a Black-Scholes-style normal CDF on the standardized lead:
+        F_up = N( (BTC - target) / (sigma * sqrt(T)) )
+
+    sigma carries units of $ / sqrt(sec) (per-second standard deviation
+    of BTC price increments). T is seconds remaining until close.
+
+    Edge cases:
+      - T <= 0 or sigma == 0 → outcome is already determined by sign of (btc - target).
+      - btc == target with T <= 0 or sigma == 0 → 0.5 (true coin flip).
+    """
+    diff = btc - target
+    if T <= 0.0 or sigma <= 0.0:
+        if diff > 0.0: return 1.0
+        if diff < 0.0: return 0.0
+        return 0.5
+    d = diff / (sigma * math.sqrt(T))
+    return binary_norm_cdf(d)
