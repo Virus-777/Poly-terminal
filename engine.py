@@ -334,8 +334,9 @@ class BotEngine(StrategyMixin):
                         level="warn",
                     )
                     continue
+                # Polymarket resolves UP=YES on BTC_END >= BTC_START (ties go to UP).
                 if holding.direction == "UP":
-                    settle_value_per_share = 1.0 if btc_price > target_price else 0.0
+                    settle_value_per_share = 1.0 if btc_price >= target_price else 0.0
                 else:  # DOWN
                     settle_value_per_share = 1.0 if btc_price < target_price else 0.0
                 pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares

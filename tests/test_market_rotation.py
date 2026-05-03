@@ -57,6 +57,25 @@ async def test_market_rotation_settles_held_up_winner():
 
 
 @pytest.mark.asyncio
+async def test_market_rotation_tie_settles_up_as_winner():
+    # Polymarket resolves UP=YES on BTC_END >= BTC_START — ties go to UP.
+    eng = BotEngine()
+    eng.state.target_price = 60_000.0
+    eng.state.btc_price    = 60_000.0  # exact tie
+    eng.state.auto.holding_up   = Holding("UP",   "0xup", 0.50, 3.0, "01-15 14:00")
+    eng.state.auto.holding_down = Holding("DOWN", "0xdn", 0.50, 3.0, "01-15 14:00")
+
+    await eng._on_market_rotation(_make_market())
+
+    # UP wins on tie: (1.0 - 0.50) * 3.0 = +1.50
+    # DOWN loses on tie: (0.0 - 0.50) * 3.0 = -1.50
+    # Total = 0.0 (balanced bet).
+    assert eng._daily_pnl.realized == pytest.approx(0.0)
+    assert eng.state.auto.holding_up   is None
+    assert eng.state.auto.holding_down is None
+
+
+@pytest.mark.asyncio
 async def test_market_rotation_settles_held_up_loser():
     eng = BotEngine()
     eng.state.target_price = 60_000.0
