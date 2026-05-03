@@ -101,6 +101,14 @@ export interface TradeEvent {
   error:     string | null;
 }
 
+export interface Toast {
+  id:    number;
+  ts:    number;
+  tone:  'info' | 'success' | 'warn' | 'danger';
+  title: string;
+  body:  string;
+}
+
 interface State {
   btc:           { price: number; prev: number };
   target:        number;
@@ -115,14 +123,16 @@ interface State {
   auto:          AutoState;
   logs:          LogEntry[];
   trades:        TradeEvent[];
+  toasts:        Toast[];
   serverTimeOffsetMs: number;
   // Strategy v2 paper-mode constants (server-startup values; never change at runtime)
   paperMode:        boolean;
   paperBalanceInit: number;
   // actions
-  reset:      () => void;
-  connect:    () => void;
-  disconnect: () => void;
+  reset:        () => void;
+  connect:      () => void;
+  disconnect:   () => void;
+  dismissToast: (id: number) => void;
 }
 
 const emptyOrderbook: Orderbook = {
@@ -261,7 +271,7 @@ function applyState(state: WireEngineState): Partial<State> {
   };
 }
 
-function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
+function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect' | 'dismissToast'> {
   return {
     btc:           { price: 0, prev: 0 },
     target:        0,
@@ -276,6 +286,7 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     auto:          { ...emptyAuto },
     logs:          [],
     trades:        [],
+    toasts:        [],
     serverTimeOffsetMs: 0,
     paperMode:        false,
     paperBalanceInit: 0,
@@ -334,7 +345,61 @@ export const useStore = create<State>((set, get) => ({
     stopWs?.();
     stopWs = null;
   },
+
+  dismissToast: (id) => {
+    set({ toasts: get().toasts.filter(t => t.id !== id) });
+  },
 }));
+
+// Toast cap (oldest dropped if exceeded).
+const TOAST_CAP = 6;
+let _toastIdSeq = 1;
+function pushToast(t: Omit<Toast, 'id'>): void {
+  const id = _toastIdSeq++;
+  const cur = useStore.getState().toasts;
+  const next = [...cur, { ...t, id }];
+  while (next.length > TOAST_CAP) next.shift();
+  useStore.setState({ toasts: next });
+}
+
+function toastForTrade(ev: { ts: number } & TradeEvent): Toast | null {
+  // Only toast on terminal status to avoid double-firing on submitted+confirmed.
+  if (ev.status === 'submitted') return null;
+
+  const dir   = ev.direction;
+  const verb  = ev.action === 'buy' ? 'BUY' : 'SELL';
+  const price = ev.price ? ev.price.toFixed(3) : '—';
+
+  if (ev.status === 'failed') {
+    return {
+      id: 0, ts: ev.ts, tone: 'danger',
+      title: `${verb} ${dir} failed`,
+      body: ev.error ?? 'unknown error',
+    };
+  }
+
+  // confirmed
+  let tone: Toast['tone'] = 'info';
+  if (ev.action === 'buy') {
+    tone = 'info';
+  } else {
+    // For sells, color by reason.
+    if (ev.reason === 'TP')         tone = 'success';
+    else if (ev.reason === 'SL')    tone = 'danger';
+    else if (ev.reason === 'Timeout') tone = 'warn';
+    else                              tone = 'info';   // Resolution, manual, etc.
+  }
+
+  const sizeLabel = ev.action === 'buy'
+    ? `$${ev.size.toFixed(2)}`
+    : `${ev.size.toFixed(2)} sh`;
+  const reasonTag = ev.reason ? ` [${ev.reason}]` : '';
+  return {
+    id: 0, ts: ev.ts, tone,
+    title: `${verb} ${dir}${reasonTag}`,
+    body:  `@ ${price} · ${sizeLabel}`,
+  };
+}
 
 // Test-friendly entry point: applies a parsed event to the store.
 export function applyEvent(ev: WireEvent): void {
@@ -420,9 +485,13 @@ export function applyEvent(ev: WireEvent): void {
     }
     case 'trade': {
       const cur = useStore.getState();
-      const next: TradeEvent[] = [...cur.trades, { ts: ev.ts, ...ev.data }];
+      const tradeEvent: TradeEvent = { ts: ev.ts, ...ev.data };
+      const next: TradeEvent[] = [...cur.trades, tradeEvent];
       while (next.length > TRADE_CAP) next.shift();
       set({ trades: next });
+      // Side-effect: push a toast for confirmed/failed terminal events.
+      const toast = toastForTrade(tradeEvent);
+      if (toast) pushToast(toast);
       return;
     }
     case 'shutdown': {

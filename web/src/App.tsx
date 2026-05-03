@@ -10,6 +10,7 @@ import ManualTradePanel from './components/ManualTradePanel';
 import PositionsTable from './components/PositionsTable';
 import OrdersTable from './components/OrdersTable';
 import LogPanel from './components/LogPanel';
+import Toaster from './components/Toaster';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -34,6 +35,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-bg text-white">
       <ConnectionBanner />
+      <Toaster />
 
       {/* Top: PriceBar */}
       <PriceBar />
