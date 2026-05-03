@@ -55,6 +55,12 @@ class AutoState:
     buy_count:      int   = 0
     holding_up:     Optional[Holding] = None
     holding_down:   Optional[Holding] = None
+    # ── Strategy v2 telemetry ────────────────────────────────────────────
+    realized_pnl_today: float = 0.0
+    daily_killed:       bool  = False
+    sigma_per_sec:      float = 0.0
+    last_fair_up:       float = 0.0
+    last_fair_dn:       float = 0.0
 
 
 @dataclass
@@ -148,6 +154,19 @@ class BotEngine(StrategyMixin):
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
+
+        # ── Strategy v2 risk state ──────────────────────────────────────
+        from config import (
+            STRAT_DAILY_KILL_USD,
+            STRAT_CONSEC_LOSS_LIMIT,
+            STRAT_BREAKER_PAUSE_SEC,
+        )
+        from strategy_risk import DailyPnL, CircuitBreaker
+        self._daily_pnl = DailyPnL(kill_threshold=STRAT_DAILY_KILL_USD)
+        self._breaker   = CircuitBreaker(
+            loss_limit=STRAT_CONSEC_LOSS_LIMIT,
+            pause_secs=STRAT_BREAKER_PAUSE_SEC,
+        )
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
@@ -257,13 +276,9 @@ class BotEngine(StrategyMixin):
             self.state.auto.holding_up   = None
             self.state.auto.holding_down = None
             self.state.auto.buy_count    = 0
-            # Strategy resets prev price for momentum calc
-            self.state.spot_history = []
-        self.broadcast({
-            "type": "chart_history",
-            "ts":   time.time(),
-            "data": {"points": []},
-        })
+            # spot_history is intentionally NOT cleared so the chart line
+            # carries continuously across the 5-minute market boundary.
+            # The 310-second retention in _worker_pyth keeps it bounded.
         self.broadcast({
             "type": "auto_state",
             "ts":   time.time(),
@@ -883,11 +898,14 @@ class BotEngine(StrategyMixin):
     def snapshot(self) -> dict:
         """Build a one-shot snapshot of the full engine state for new subscribers."""
         from dataclasses import asdict
+        state = asdict(self.state)
+        # asdict only walks fields, so it drops Position.pnl / pnl_pct (@property).
+        state["positions"] = [self._position_to_dict(p) for p in self.state.positions]
         return {
             "type": "snapshot",
             "ts":   time.time(),
             "data": {
-                "state": asdict(self.state),
+                "state": state,
                 "logs":  list(self._log_buffer),
             },
         }

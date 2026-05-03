@@ -94,4 +94,17 @@ def test_breaker_resets_consec_after_tripping():
     assert b.paused() is False    # only 1 consec since trip
 
 
+def test_engine_init_creates_risk_state():
+    from engine import BotEngine
+    eng = BotEngine()
+    assert hasattr(eng, "_daily_pnl")
+    assert hasattr(eng, "_breaker")
+    assert eng._daily_pnl.realized == 0.0
+    assert eng._breaker.consec_losses == 0
+    # Telemetry defaults present on AutoState
+    assert eng.state.auto.realized_pnl_today == 0.0
+    assert eng.state.auto.daily_killed is False
+    assert eng.state.auto.sigma_per_sec == 0.0
+
+
 import pytest  # placed at bottom so this file is concise
