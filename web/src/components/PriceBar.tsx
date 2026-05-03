@@ -22,16 +22,33 @@ function Clock() {
 }
 
 export default function PriceBar() {
-  const btc          = useStore(s => s.btc);
-  const target       = useStore(s => s.target);
-  const balance      = useStore(s => s.balance);
-  const portfolioVal = useStore(s => s.portfolioVal);
-  const conn         = useStore(s => s.conn);
+  const btc              = useStore(s => s.btc);
+  const target           = useStore(s => s.target);
+  const balance          = useStore(s => s.balance);
+  const portfolioVal     = useStore(s => s.portfolioVal);
+  const conn             = useStore(s => s.conn);
+  const paperMode        = useStore(s => s.paperMode);
+  const paperBalanceInit = useStore(s => s.paperBalanceInit);
+  const realizedPnlToday = useStore(s => s.auto.realizedPnlToday);
+  const dailyKilled      = useStore(s => s.auto.dailyKilled);
 
-  const change = fmtChange(btc.price - btc.prev);
+  const change      = fmtChange(btc.price - btc.prev);
+  const paperBal    = paperBalanceInit + realizedPnlToday;
+  const paperPnlSign = realizedPnlToday >= 0 ? 'up' : 'down';
 
   return (
     <div className="h-12 border-b border-border flex items-center px-4 bg-bg-elev gap-4 text-sm">
+      {paperMode && (
+        <span className="px-2 py-0.5 rounded bg-amber-500 text-black font-bold text-xs uppercase tracking-wide">
+          Paper
+        </span>
+      )}
+      {dailyKilled && (
+        <span className="px-2 py-0.5 rounded bg-red-700 text-white font-bold text-xs uppercase tracking-wide">
+          Daily kill
+        </span>
+      )}
+
       <span className="text-text-dim">BTC/USD</span>
       <span className="text-cyan-400 font-bold tabular-nums">
         {btc.price ? fmtUSD(btc.price) : '—'}
@@ -49,14 +66,27 @@ export default function PriceBar() {
         </>
       )}
 
-      {balance >= 0 && (
+      {paperMode ? (
         <>
-          <span className="text-text-dim ml-2">Bal</span>
-          <span className="tabular-nums">{fmtUSD(balance)}</span>
+          <span className="text-text-dim ml-2">Paper bal</span>
+          <span className="tabular-nums">{fmtUSD(paperBal)}</span>
+          <span
+            className={`tabular-nums text-xs ${paperPnlSign === 'up' ? 'text-green-500' : 'text-red-500'}`}
+            title="Realized P&L today (resets at UTC midnight)"
+          >
+            {(realizedPnlToday >= 0 ? '+' : '') + realizedPnlToday.toFixed(2)}
+          </span>
         </>
+      ) : (
+        balance >= 0 && (
+          <>
+            <span className="text-text-dim ml-2">Bal</span>
+            <span className="tabular-nums">{fmtUSD(balance)}</span>
+          </>
+        )
       )}
 
-      {portfolioVal > 0 && (
+      {!paperMode && portfolioVal > 0 && (
         <>
           <span className="text-text-dim ml-2">Port</span>
           <span className="text-cyan-400 tabular-nums">{fmtUSD(portfolioVal)}</span>

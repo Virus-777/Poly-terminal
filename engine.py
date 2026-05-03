@@ -998,9 +998,14 @@ class BotEngine(StrategyMixin):
     def snapshot(self) -> dict:
         """Build a one-shot snapshot of the full engine state for new subscribers."""
         from dataclasses import asdict
+        from config import STRAT_PAPER_MODE, STRAT_PAPER_BALANCE_INIT
         state = asdict(self.state)
         # asdict only walks fields, so it drops Position.pnl / pnl_pct (@property).
         state["positions"] = [self._position_to_dict(p) for p in self.state.positions]
+        # Strategy v2 paper-mode constants. The frontend computes
+        # paper_balance = paper_balance_init + auto.realized_pnl_today on the fly.
+        state["paper_mode"]         = STRAT_PAPER_MODE
+        state["paper_balance_init"] = STRAT_PAPER_BALANCE_INIT
         return {
             "type": "snapshot",
             "ts":   time.time(),

@@ -27,14 +27,19 @@ export interface Holding {
 }
 
 export interface AutoState {
-  enabled:       boolean;
-  size:          number;
-  orderType:     'FOK' | 'GTC';
-  busy:          boolean;
-  signalPending: boolean;
-  buyCount:      number;
-  holdingUp:     Holding | null;
-  holdingDown:   Holding | null;
+  enabled:          boolean;
+  size:             number;
+  orderType:        'FOK' | 'GTC';
+  busy:             boolean;
+  signalPending:    boolean;
+  buyCount:         number;
+  holdingUp:        Holding | null;
+  holdingDown:      Holding | null;
+  realizedPnlToday: number;
+  dailyKilled:      boolean;
+  sigmaPerSec:      number;
+  lastFairUp:       number;
+  lastFairDn:       number;
 }
 
 export interface Market {
@@ -111,6 +116,9 @@ interface State {
   logs:          LogEntry[];
   trades:        TradeEvent[];
   serverTimeOffsetMs: number;
+  // Strategy v2 paper-mode constants (server-startup values; never change at runtime)
+  paperMode:        boolean;
+  paperBalanceInit: number;
   // actions
   reset:      () => void;
   connect:    () => void;
@@ -126,6 +134,8 @@ const emptyAuto: AutoState = {
   enabled: false, size: 5, orderType: 'FOK',
   busy: false, signalPending: false, buyCount: 0,
   holdingUp: null, holdingDown: null,
+  realizedPnlToday: 0, dailyKilled: false,
+  sigmaPerSec: 0, lastFairUp: 0, lastFairDn: 0,
 };
 
 function holdingFromWire(h: WireHolding | null): Holding | null {
@@ -141,14 +151,19 @@ function holdingFromWire(h: WireHolding | null): Holding | null {
 
 function autoFromWire(a: WireAutoState): AutoState {
   return {
-    enabled:       a.enabled,
-    size:          a.size,
-    orderType:     a.order_type,
-    busy:          a.busy,
-    signalPending: a.signal_pending,
-    buyCount:      a.buy_count,
-    holdingUp:     holdingFromWire(a.holding_up),
-    holdingDown:   holdingFromWire(a.holding_down),
+    enabled:          a.enabled,
+    size:             a.size,
+    orderType:        a.order_type,
+    busy:             a.busy,
+    signalPending:    a.signal_pending,
+    buyCount:         a.buy_count,
+    holdingUp:        holdingFromWire(a.holding_up),
+    holdingDown:      holdingFromWire(a.holding_down),
+    realizedPnlToday: a.realized_pnl_today ?? 0,
+    dailyKilled:      a.daily_killed ?? false,
+    sigmaPerSec:      a.sigma_per_sec ?? 0,
+    lastFairUp:       a.last_fair_up ?? 0,
+    lastFairDn:       a.last_fair_dn ?? 0,
   };
 }
 
@@ -164,14 +179,26 @@ function marketFromWire(m: WireMarket | null): Market | null {
   };
 }
 
+function num(x: unknown): number {
+  const n = typeof x === 'number' ? x : Number(x);
+  return Number.isFinite(n) ? n : 0;
+}
+
 function positionFromWire(p: WirePosition): Position {
+  const size     = num(p.size);
+  const avgPrice = num(p.avg_price);
+  const curPrice = num(p.cur_price);
+  // Server should send pnl/pnl_pct, but fall back to computing them so a missing
+  // field (e.g. older server build) doesn't crash the table.
+  const pnl    = p.pnl    !== undefined ? num(p.pnl)    : size * (curPrice - avgPrice);
+  const pnlPct = p.pnl_pct !== undefined ? num(p.pnl_pct) : (avgPrice > 0 ? (curPrice / avgPrice - 1) * 100 : 0);
   return {
     label:     p.label,
-    size:      p.size,
-    avgPrice:  p.avg_price,
-    curPrice:  p.cur_price,
-    pnl:       p.pnl,
-    pnlPct:    p.pnl_pct,
+    size,
+    avgPrice,
+    curPrice,
+    pnl,
+    pnlPct,
     createdAt: p.created_at,
   };
 }
@@ -224,11 +251,13 @@ function applyState(state: WireEngineState): Partial<State> {
       clob: state.clob_authenticated,
       ws:   'open' as ConnLevel,
     },
-    balance:      state.balance,
-    portfolioVal: state.portfolio_val,
-    positions:    state.positions.map(positionFromWire),
-    orders:       state.open_orders.map(orderFromWire),
-    auto:         autoFromWire(state.auto),
+    balance:          state.balance,
+    portfolioVal:     state.portfolio_val,
+    positions:        state.positions.map(positionFromWire),
+    orders:           state.open_orders.map(orderFromWire),
+    auto:             autoFromWire(state.auto),
+    paperMode:        state.paper_mode ?? false,
+    paperBalanceInit: state.paper_balance_init ?? 0,
   };
 }
 
@@ -248,6 +277,8 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     logs:          [],
     trades:        [],
     serverTimeOffsetMs: 0,
+    paperMode:        false,
+    paperBalanceInit: 0,
   };
 }
 

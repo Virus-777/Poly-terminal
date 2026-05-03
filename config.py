@@ -35,6 +35,7 @@ STRAT_BOOK_PAR_MIN       = float(os.getenv("STRAT_BOOK_PAR_MIN",       "0.96"))
 STRAT_BOOK_PAR_MAX       = float(os.getenv("STRAT_BOOK_PAR_MAX",       "1.10"))
 STRAT_OUTLIER_SIGMA_MUL  = float(os.getenv("STRAT_OUTLIER_SIGMA_MUL",  "5.0"))
 STRAT_PAPER_MODE         = os.getenv("STRAT_PAPER_MODE", "0") == "1"
+STRAT_PAPER_BALANCE_INIT = float(os.getenv("STRAT_PAPER_BALANCE_INIT", "50.0"))
 
 # ── Server ────────────────────────────────────────────────────────────────────
 SERVER_HOST  = os.getenv("SERVER_HOST", "127.0.0.1")

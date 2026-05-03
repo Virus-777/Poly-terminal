@@ -5,6 +5,7 @@ import PriceChart from './components/PriceChart';
 import MarketPanel from './components/MarketPanel';
 import OrderBook from './components/OrderBook';
 import AutoTradeForm from './components/AutoTradeForm';
+import StrategyTelemetry from './components/StrategyTelemetry';
 import ManualTradePanel from './components/ManualTradePanel';
 import PositionsTable from './components/PositionsTable';
 import OrdersTable from './components/OrdersTable';
@@ -31,7 +32,7 @@ export default function App() {
   }, [connect, disconnect]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-bg text-white">
+    <div className="min-h-screen flex flex-col bg-bg text-white">
       <ConnectionBanner />
 
       {/* Top: PriceBar */}
@@ -50,25 +51,30 @@ export default function App() {
             <AutoTradeForm />
           </div>
           <div className="p-3 border-b border-border">
-            <ManualTradePanel />
+            <StrategyTelemetry />
           </div>
           <div className="p-3 border-b border-border">
-            <OrderBook />
+            <ManualTradePanel />
           </div>
         </div>
       </div>
 
-      {/* Bottom: three-column footer */}
-      <div className="h-56 grid grid-cols-3 border-t border-border">
-        <div className="p-3 border-r border-border">
+      {/* Footer row 1: positions, orders, orderbook */}
+      <div className="h-[28rem] grid grid-cols-[1fr_1fr_360px] border-t border-border">
+        <div className="p-3 border-r border-border overflow-hidden">
           <PositionsTable />
         </div>
-        <div className="p-3 border-r border-border">
+        <div className="p-3 border-r border-border overflow-hidden">
           <OrdersTable />
         </div>
-        <div className="p-3">
-          <LogPanel />
+        <div className="p-3 overflow-hidden">
+          <OrderBook />
         </div>
+      </div>
+
+      {/* Footer row 2: full-width log panel */}
+      <div className="h-72 border-t border-border p-3 overflow-hidden">
+        <LogPanel />
       </div>
     </div>
   );

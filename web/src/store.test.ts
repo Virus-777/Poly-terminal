@@ -15,7 +15,10 @@ const baseState: WireEngineState = {
     enabled: false, size: 5, order_type: 'FOK',
     busy: false, signal_pending: false, buy_count: 0,
     holding_up: null, holding_down: null,
+    realized_pnl_today: 0, daily_killed: false,
+    sigma_per_sec: 0, last_fair_up: 0, last_fair_dn: 0,
   },
+  paper_mode: false, paper_balance_init: 0,
 };
 
 beforeEach(() => {

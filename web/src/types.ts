@@ -42,14 +42,20 @@ export interface WireHolding {
 }
 
 export interface WireAutoState {
-  enabled:        boolean;
-  size:           number;
-  order_type:     'FOK' | 'GTC';
-  busy:           boolean;
-  signal_pending: boolean;
-  buy_count:      number;
-  holding_up:     WireHolding | null;
-  holding_down:   WireHolding | null;
+  enabled:            boolean;
+  size:               number;
+  order_type:         'FOK' | 'GTC';
+  busy:               boolean;
+  signal_pending:     boolean;
+  buy_count:          number;
+  holding_up:         WireHolding | null;
+  holding_down:       WireHolding | null;
+  // Strategy v2 telemetry
+  realized_pnl_today: number;
+  daily_killed:       boolean;
+  sigma_per_sec:      number;
+  last_fair_up:       number;
+  last_fair_dn:       number;
 }
 
 export interface WireEngineState {
@@ -73,6 +79,9 @@ export interface WireEngineState {
   positions:           WirePosition[];
   open_orders:         WireOpenOrder[];
   auto:                WireAutoState;
+  // Strategy v2 paper-mode constants (set at server startup; never change at runtime)
+  paper_mode:          boolean;
+  paper_balance_init:  number;
 }
 
 export interface WireLogEntry {
