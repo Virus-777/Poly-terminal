@@ -109,3 +109,75 @@ def test_enter_at_exact_min_edge_boundary_passes():
         fair=0.69, ask=0.65, depth_usd=5.0, T=150.0,
         has_this_side=False, has_other_side=False, gates=gates(),
     ) is True
+
+
+from strategy_signals import ExitGates, ExitDecision, should_exit
+
+
+def exit_gates(**overrides):
+    base = dict(
+        tp_per_share=0.10,
+        sl_per_share=0.067,
+        deep_itm_threshold=0.92,
+        t_timeout_exit=8.0,
+    )
+    base.update(overrides)
+    return ExitGates(**base)
+
+
+def test_exit_returns_none_when_no_bid():
+    d = should_exit(entry_price=0.50, top_bid=0.0, T=150.0, gates=exit_gates())
+    assert d is None
+
+
+def test_exit_take_profit_fires_at_tp_threshold():
+    # entry 0.50, bid 0.60 → +0.10 → TP
+    d = should_exit(entry_price=0.50, top_bid=0.60, T=150.0, gates=exit_gates())
+    assert d == ExitDecision(reason="TP", sell_price=0.60)
+
+
+def test_exit_take_profit_above_threshold_also_fires():
+    d = should_exit(entry_price=0.50, top_bid=0.65, T=150.0, gates=exit_gates())
+    assert d == ExitDecision(reason="TP", sell_price=0.65)
+
+
+def test_exit_deep_itm_hold_when_T_low_and_bid_high():
+    # entry 0.85, bid 0.93 → +0.08/sh < TP (0.10), but bid >= 0.92 and T <= 30
+    d = should_exit(entry_price=0.85, top_bid=0.93, T=25.0, gates=exit_gates())
+    assert d is None    # HOLD
+
+
+def test_exit_TP_wins_over_deep_itm_hold_when_both_apply():
+    # entry 0.82, bid 0.93 → +0.11/sh ≥ TP, bid ≥ 0.92, T ≤ 30 → TP wins (design pick 4a).
+    d = should_exit(entry_price=0.82, top_bid=0.93, T=25.0, gates=exit_gates())
+    assert d == ExitDecision(reason="TP", sell_price=0.93)
+
+
+def test_exit_timeout_at_T_threshold():
+    # T <= 8 and not deep-ITM and not TP → Timeout
+    d = should_exit(entry_price=0.50, top_bid=0.52, T=8.0, gates=exit_gates())
+    assert d == ExitDecision(reason="Timeout", sell_price=0.52)
+
+
+def test_exit_timeout_wins_over_SL():
+    # SL would otherwise fire (-0.10/sh) but T <= 8 → Timeout (priority over SL).
+    d = should_exit(entry_price=0.50, top_bid=0.40, T=7.0, gates=exit_gates())
+    assert d == ExitDecision(reason="Timeout", sell_price=0.40)
+
+
+def test_exit_stop_loss_fires_at_sl_threshold():
+    # entry 0.50, bid 0.433 → -0.067/sh → SL
+    d = should_exit(entry_price=0.50, top_bid=0.433, T=150.0, gates=exit_gates())
+    assert d == ExitDecision(reason="SL", sell_price=0.433)
+
+
+def test_exit_holds_when_in_neutral_zone():
+    # Small drawdown but not at SL, no TP, no timeout, not deep-ITM.
+    d = should_exit(entry_price=0.50, top_bid=0.48, T=150.0, gates=exit_gates())
+    assert d is None
+
+
+def test_exit_deep_itm_at_exact_T_boundary():
+    # T == 30 (boundary inclusive) and bid == 0.92 → hold (not TP since +0.07 < 0.10).
+    d = should_exit(entry_price=0.85, top_bid=0.92, T=30.0, gates=exit_gates())
+    assert d is None
