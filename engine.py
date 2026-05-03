@@ -310,6 +310,54 @@ class BotEngine(StrategyMixin):
 
     async def _on_market_rotation(self, market) -> None:
         async with self._lock:
+            # ── Settle any held positions BEFORE clearing them. ──────────
+            # When a position is held to resolution (deep-ITM hold), the
+            # window rotates and Polymarket settles the binary at $1 (win)
+            # or $0 (loss). We approximate the resolution using the last
+            # Pyth tick vs the window's openPrice (target_price). If
+            # target_price was never populated for this window we cannot
+            # settle reliably and skip the credit (defensive guard).
+            btc_price    = self.state.btc_price
+            target_price = self.state.target_price
+            holdings = []
+            if self.state.auto.holding_up is not None:
+                holdings.append(self.state.auto.holding_up)
+            if self.state.auto.holding_down is not None:
+                holdings.append(self.state.auto.holding_down)
+            for holding in holdings:
+                if target_price <= 0.0:
+                    self.log(
+                        "auto",
+                        f"⏰ {holding.direction} resolved but target_price=0 "
+                        f"— skipping P&L credit (entry={holding.entry_price:.3f}, "
+                        f"shares={holding.shares:.2f})",
+                        level="warn",
+                    )
+                    continue
+                if holding.direction == "UP":
+                    settle_value_per_share = 1.0 if btc_price > target_price else 0.0
+                else:  # DOWN
+                    settle_value_per_share = 1.0 if btc_price < target_price else 0.0
+                pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares
+                self._daily_pnl.add(pnl_usd)
+                self._breaker.on_close(pnl_usd)
+                self.state.auto.realized_pnl_today = self._daily_pnl.realized
+                self.state.auto.daily_killed       = self._daily_pnl.killed()
+                outcome = "WIN" if settle_value_per_share > 0.0 else "LOSS"
+                self.log(
+                    "auto",
+                    f"⏰ {holding.direction} resolved {outcome} "
+                    f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
+                )
+                self._emit_trade(
+                    action="sell",
+                    direction=holding.direction,
+                    reason="Resolution",
+                    price=settle_value_per_share,
+                    size=holding.shares,
+                    status="confirmed",
+                )
+
             self.state.up_bids.clear()
             self.state.up_asks.clear()
             self.state.down_bids.clear()
