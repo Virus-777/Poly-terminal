@@ -22,4 +22,8 @@ def should_spike_enter(
     Returns None if `|change_2s|` is below threshold, `target_price`
     is 0, or `btc_price` exactly equals `target_price`.
     """
-    raise NotImplementedError
+    if abs(change_2s) < threshold:        return None
+    if target_price <= 0:                 return None
+    if btc_price > target_price:          return "UP"
+    if btc_price < target_price:          return "DOWN"
+    return None
