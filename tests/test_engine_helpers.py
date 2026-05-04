@@ -68,6 +68,37 @@ def test_preflight_paper_mode_bypasses_balance_gate(monkeypatch):
     assert eng._preflight_ok() is True
 
 
+def test_cap_sell_shares_paper_mode_no_haircut(monkeypatch):
+    """Paper mode must NOT apply the 0.99/0.998 sell-shares haircut.
+
+    The haircut is a live-mode safety margin against on-chain floating-point
+    drift. Paper holdings have no on-chain reality, so applying it leaks 1%
+    of P&L per round-trip.
+    """
+    import config
+    monkeypatch.setattr(config, "STRAT_PAPER_MODE", True)
+    eng = _make_engine_with_market()
+    # tracked = exactly the shares we believe we hold; paper mode returns it
+    # back (modulo the 6-decimal floor).
+    capped = eng._cap_sell_shares("0xup", 10.20408)
+    assert capped == pytest.approx(10.20408, abs=1e-6)
+
+
+def test_cap_sell_shares_live_mode_keeps_haircut(monkeypatch):
+    """Live mode without on-chain balance still applies the 0.99 haircut.
+
+    Defends against floating-point drift when no CLOB-reported balance is
+    available; flooring to 6 decimal places.
+    """
+    import config
+    monkeypatch.setattr(config, "STRAT_PAPER_MODE", False)
+    eng = _make_engine_with_market()
+    # _conditional_balance_shares returns None (dummy _clob object raises
+    # in the try/except) → falls into the `tracked * 0.99` branch.
+    capped = eng._cap_sell_shares("0xup", 10.0)
+    assert capped == pytest.approx(9.9, abs=1e-6)
+
+
 def test_top_ask_with_depth_returns_min_ask_and_dollar_depth():
     eng = _make_engine_with_market()
     eng.state.up_asks = {0.65: 10.0, 0.70: 5.0}    # top ask = 0.65

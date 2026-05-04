@@ -502,7 +502,15 @@ class StrategyMixin:
             return None
 
     def _cap_sell_shares(self, token_id: str, tracked_shares: float) -> float:
+        from config import STRAT_PAPER_MODE
         tracked_shares = max(0.0, float(tracked_shares))
+        if STRAT_PAPER_MODE:
+            # Paper holdings have no on-chain reality, so the live-mode
+            # safety margin (a 0.99/0.998 haircut against floating-point
+            # drift) would just leak 1 % of P&L per round-trip. Return the
+            # full tracked share count (floored to 6 decimal precision to
+            # match Polymarket's outcome-token granularity).
+            return math.floor(tracked_shares * 1_000_000) / 1_000_000
         on_chain = self._conditional_balance_shares(token_id)
         if on_chain is not None and on_chain > 0:
             cap = min(tracked_shares, on_chain * 0.998)

@@ -1,4 +1,4 @@
-import { useStore } from '../store';
+import { useStore, unrealizedPnl } from '../store';
 import { fmtUSD } from '../format';
 
 function pct(v: number): string {
@@ -9,15 +9,22 @@ export default function StrategyTelemetry() {
   const auto             = useStore(s => s.auto);
   const paperMode        = useStore(s => s.paperMode);
   const paperBalanceInit = useStore(s => s.paperBalanceInit);
+  const upSell           = useStore(s => s.orderbook.upSell);
+  const downSell         = useStore(s => s.orderbook.downSell);
 
   const fairUp     = auto.lastFairUp;
   const fairDn     = auto.lastFairDn;
   const sigma      = auto.sigmaPerSec;
   const realized   = auto.realizedPnlToday;
   const killed     = auto.dailyKilled;
-  const paperBal   = paperBalanceInit + realized;
+  // Equity = init + realized + unrealized (open-position MTM at top bid).
+  const unrealized = unrealizedPnl(auto.holdingUp, auto.holdingDown, upSell, downSell);
+  const totalPnl   = realized + unrealized;
+  const paperBal   = paperBalanceInit + totalPnl;
 
-  const pnlColor = realized >= 0 ? 'text-green-500' : 'text-red-500';
+  const realizedColor   = realized   >= 0 ? 'text-green-500' : 'text-red-500';
+  const unrealizedColor = unrealized >= 0 ? 'text-green-500' : 'text-red-500';
+  const totalColor      = totalPnl   >= 0 ? 'text-green-500' : 'text-red-500';
 
   return (
     <div className="space-y-1.5 text-xs">
@@ -46,7 +53,7 @@ export default function StrategyTelemetry() {
         </div>
         <div className="flex justify-between">
           <span className="text-text-dim">Realized</span>
-          <span className={pnlColor}>
+          <span className={realizedColor}>
             {(realized >= 0 ? '+' : '') + realized.toFixed(2)}
           </span>
         </div>
@@ -55,10 +62,19 @@ export default function StrategyTelemetry() {
           <span className="text-red-500">{fairDn > 0 ? pct(fairDn) : '—'}</span>
         </div>
         {paperMode && (
-          <div className="flex justify-between col-span-2 pt-1 border-t border-border mt-1">
-            <span className="text-text-dim">Paper balance</span>
-            <span className={pnlColor}>{fmtUSD(paperBal)}</span>
-          </div>
+          <>
+            <div className="flex justify-between">
+              <span className="text-text-dim">Unrealized</span>
+              <span className={unrealizedColor}>
+                {(unrealized >= 0 ? '+' : '') + unrealized.toFixed(2)}
+              </span>
+            </div>
+            <div />
+            <div className="flex justify-between col-span-2 pt-1 border-t border-border mt-1">
+              <span className="text-text-dim">Paper balance</span>
+              <span className={totalColor}>{fmtUSD(paperBal)}</span>
+            </div>
+          </>
         )}
       </div>
     </div>

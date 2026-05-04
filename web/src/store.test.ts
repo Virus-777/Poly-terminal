@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useStore, applyEvent } from './store';
+import { useStore, applyEvent, unrealizedPnl } from './store';
+import type { Holding } from './store';
 import type { WireEvent, WireEngineState } from './types';
 
 const baseState: WireEngineState = {
@@ -134,5 +135,44 @@ describe('store dispatch', () => {
     const offset = useStore.getState().serverTimeOffsetMs;
     // 1234567 * 1000 - realNow ≈ recorded offset (approximate equality)
     expect(Math.abs(offset - (1234567 * 1000 - realNow))).toBeLessThan(50);
+  });
+});
+
+describe('unrealizedPnl', () => {
+  const upHolding: Holding = {
+    direction: 'UP', token: '0xup', entryPrice: 0.50, shares: 3.0, ts: '01-15 14:00',
+  };
+  const downHolding: Holding = {
+    direction: 'DOWN', token: '0xdn', entryPrice: 0.40, shares: 5.0, ts: '01-15 14:00',
+  };
+
+  it('returns 0 when no positions are held', () => {
+    expect(unrealizedPnl(null, null, 0.55, 0.45)).toBe(0);
+  });
+
+  it('computes UP-only positive unrealized when bid moved up from entry', () => {
+    // 3 shares × (0.55 − 0.50) = +0.15
+    expect(unrealizedPnl(upHolding, null, 0.55, 0)).toBeCloseTo(0.15, 6);
+  });
+
+  it('computes UP-only negative unrealized when bid dropped below entry', () => {
+    // 3 shares × (0.45 − 0.50) = −0.15
+    expect(unrealizedPnl(upHolding, null, 0.45, 0)).toBeCloseTo(-0.15, 6);
+  });
+
+  it('computes DOWN-only unrealized', () => {
+    // 5 shares × (0.50 − 0.40) = +0.50
+    expect(unrealizedPnl(null, downHolding, 0, 0.50)).toBeCloseTo(0.50, 6);
+  });
+
+  it('sums UP and DOWN sides when both held', () => {
+    // 3 × (0.55 − 0.50) + 5 × (0.50 − 0.40) = 0.15 + 0.50 = 0.65
+    expect(unrealizedPnl(upHolding, downHolding, 0.55, 0.50)).toBeCloseTo(0.65, 6);
+  });
+
+  it('returns 0 contribution when bid book is empty for that side', () => {
+    // upSell = 0 means no MTM reference; UP holding contributes 0.
+    expect(unrealizedPnl(upHolding, null, 0, 0)).toBe(0);
+    expect(unrealizedPnl(null, downHolding, 0, 0)).toBe(0);
   });
 });

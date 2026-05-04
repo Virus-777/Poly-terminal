@@ -351,6 +351,25 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
+// Unrealized P&L on currently-open holdings, marked-to-market against the
+// top bid (the price we'd realize if we sold right now). Used by the paper
+// equity display so the headline balance reflects true wealth at all times,
+// not just realized P&L from closed trades.
+//
+// Returns 0 when no positions are open or the bid book is empty (no MTM
+// reference available).
+export function unrealizedPnl(
+  holdingUp:   Holding | null,
+  holdingDown: Holding | null,
+  upSell:      number,
+  downSell:    number,
+): number {
+  let pnl = 0;
+  if (holdingUp   && upSell   > 0) pnl += holdingUp.shares   * (upSell   - holdingUp.entryPrice);
+  if (holdingDown && downSell > 0) pnl += holdingDown.shares * (downSell - holdingDown.entryPrice);
+  return pnl;
+}
+
 // Toast cap (oldest dropped if exceeded).
 const TOAST_CAP = 6;
 let _toastIdSeq = 1;
