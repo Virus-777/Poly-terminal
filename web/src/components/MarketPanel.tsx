@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
-import { fmtDuration, fmtPct, fmtPrice3 } from '../format';
+import { fmtDuration, fmtPct, fmtCents } from '../format';
 
 function useCountdown(endTs: number) {
-  const offset = useStore(s => s.serverTimeOffsetMs);
-  const [remaining, setRemaining] = useState(() => endTs - (Date.now() + offset) / 1000);
+  // Use the client wall clock directly (same source Polymarket's UI uses).
+  // We previously corrected by ev.ts-Date.now() at snapshot time, but that
+  // bakes in the snapshot's one-way network latency as a permanent skew.
+  const [remaining, setRemaining] = useState(() => endTs - Date.now() / 1000);
   useEffect(() => {
-    const tick = () => setRemaining(endTs - (Date.now() + offset) / 1000);
+    const tick = () => setRemaining(endTs - Date.now() / 1000);
     tick();
     const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [endTs, offset]);
+  }, [endTs]);
   return remaining;
 }
 
@@ -55,22 +57,22 @@ export default function MarketPanel() {
         <span className="font-bold text-green-500">UP</span>
         <span>
           <span className="text-text-dim">Buy </span>
-          <span className="text-green-500">{fmtPrice3(orderbook.upBuy)}</span>
+          <span className="text-green-500">{fmtCents(orderbook.upBuy)}</span>
         </span>
         <span>
           <span className="text-text-dim">Sell </span>
-          <span className="text-green-400">{fmtPrice3(orderbook.upSell)}</span>
+          <span className="text-green-400">{fmtCents(orderbook.upSell)}</span>
         </span>
         <span className="text-green-700">{fmtPct(market.upPrice)}</span>
 
         <span className="font-bold text-red-500">DOWN</span>
         <span>
           <span className="text-text-dim">Buy </span>
-          <span className="text-red-500">{fmtPrice3(orderbook.downBuy)}</span>
+          <span className="text-red-500">{fmtCents(orderbook.downBuy)}</span>
         </span>
         <span>
           <span className="text-text-dim">Sell </span>
-          <span className="text-red-400">{fmtPrice3(orderbook.downSell)}</span>
+          <span className="text-red-400">{fmtCents(orderbook.downSell)}</span>
         </span>
         <span className="text-red-700">{fmtPct(market.downPrice)}</span>
       </div>

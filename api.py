@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -48,7 +49,7 @@ async def fetch_positions(address: str) -> List[Position]:
         async with httpx.AsyncClient(timeout=6) as c:
             r = await c.get(f"{DATA_HOST}/positions", params={"user": address})
             if r.status_code != 200:
-                return []
+                return await _fetch_positions_bullpen()
             positions: List[Position] = []
             for p in r.json():
                 if "btc-updown-5m" not in p.get("slug", ""):
@@ -81,5 +82,48 @@ async def fetch_positions(address: str) -> List[Position]:
                     created_at = created_at,
                 ))
             return positions
+    except Exception:
+        return await _fetch_positions_bullpen()
+
+
+async def _fetch_positions_bullpen() -> List[Position]:
+    """Fallback: parse positions from `bullpen polymarket positions --output json`."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "bullpen", "polymarket", "positions", "--output", "json",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+        data = json.loads(out.decode(errors="replace"))
+        # Bullpen may return a list or {"positions": [...]}
+        if isinstance(data, dict):
+            data = data.get("positions", [])
+        positions: List[Position] = []
+        for p in data:
+            slug = p.get("slug", "") or p.get("market", "") or ""
+            if "btc-updown-5m" not in slug:
+                continue
+            size = float(p.get("size", 0) or p.get("shares", 0) or 0)
+            if size <= 0:
+                continue
+            avg = float(p.get("avgPrice", 0) or p.get("avg_price", 0) or 0)
+            cur_price = float(p.get("currentPrice", 0) or p.get("price", 0) or avg)
+            created_at = ""
+            raw_ts = p.get("startDate") or p.get("createdAt") or ""
+            if raw_ts:
+                try:
+                    dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                    created_at = dt.strftime("%m-%d %H:%M")
+                except Exception:
+                    pass
+            positions.append(Position(
+                label      = p.get("outcome", p.get("side", "?")),
+                size       = size,
+                avg_price  = avg,
+                cur_price  = cur_price,
+                created_at = created_at,
+            ))
+        return positions
     except Exception:
         return []

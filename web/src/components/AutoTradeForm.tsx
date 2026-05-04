@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { api } from '../api';
-import { fmtDuration } from '../format';
+import { fmtDuration, fmtCents } from '../format';
 
 export default function AutoTradeForm() {
   const auto      = useStore(s => s.auto);
   const market    = useStore(s => s.market);
   const conn      = useStore(s => s.conn);
-  const offset    = useStore(s => s.serverTimeOffsetMs);
 
   const [sizeStr, setSizeStr] = useState(() => auto.size.toString());
 
@@ -15,7 +14,7 @@ export default function AutoTradeForm() {
     setSizeStr(auto.size.toString());
   }, [auto.size]);
 
-  const remaining = market ? Math.max(0, market.endTs - (Date.now() + offset) / 1000) : 0;
+  const remaining = market ? Math.max(0, market.endTs - Date.now() / 1000) : 0;
 
   async function commitSize() {
     const v = Number(sizeStr);
@@ -50,8 +49,8 @@ export default function AutoTradeForm() {
   let status = '';
   if (auto.holdingUp || auto.holdingDown) {
     const parts: string[] = [];
-    if (auto.holdingUp)   parts.push(`UP@${auto.holdingUp.entryPrice.toFixed(3)}`);
-    if (auto.holdingDown) parts.push(`DOWN@${auto.holdingDown.entryPrice.toFixed(3)}`);
+    if (auto.holdingUp)   parts.push(`UP@${fmtCents(auto.holdingUp.entryPrice)}`);
+    if (auto.holdingDown) parts.push(`DOWN@${fmtCents(auto.holdingDown.entryPrice)}`);
     status = `Holding ${parts.join(' + ')}   T=${fmtDuration(remaining)}`;
   } else {
     status = `Flat   T=${fmtDuration(remaining)}` + (auto.buyCount > 0 ? `   buys=${auto.buyCount}/3` : '');

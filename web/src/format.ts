@@ -24,6 +24,11 @@ export function fmtPrice3(p: number): string {
   return p.toFixed(3);
 }
 
+// Polymarket share price (0–1 dollars) rendered as cents: 0.523 → "52.3¢".
+export function fmtCents(p: number): string {
+  return `${(p * 100).toFixed(1)}¢`;
+}
+
 export interface SignedChange {
   text: string;
   sign: 'up' | 'down';

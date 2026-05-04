@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { api } from '../api';
-import { fmtPrice3 } from '../format';
+import { fmtCents } from '../format';
 import type { TradeEvent } from '../store';
 
 function PillStatus({ tr }: { tr: TradeEvent | null }) {
@@ -76,7 +76,7 @@ export default function ManualTradePanel() {
         onClick={() => upPrice > 0 && buy('UP')}
         disabled={disabled || upPrice === 0}
       >
-        BUY UP {upPrice > 0 ? `@ ${fmtPrice3(upPrice)}` : '(no liquidity)'}
+        BUY UP {upPrice > 0 ? `@ ${fmtCents(upPrice)}` : '(no liquidity)'}
       </button>
       <button
         className={`w-full py-2 rounded border font-bold ${
@@ -87,7 +87,7 @@ export default function ManualTradePanel() {
         onClick={() => downPrice > 0 && buy('DOWN')}
         disabled={disabled || downPrice === 0}
       >
-        BUY DOWN {downPrice > 0 ? `@ ${fmtPrice3(downPrice)}` : '(no liquidity)'}
+        BUY DOWN {downPrice > 0 ? `@ ${fmtCents(downPrice)}` : '(no liquidity)'}
       </button>
       <PillStatus tr={pill} />
     </div>
