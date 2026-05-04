@@ -166,3 +166,29 @@ def test_submit_order_paper_no_liq_propagates(eng, monkeypatch):
     assert ok is False
     assert err == "no_liq"
     assert fill == 0.0
+
+
+def test_submit_order_paper_sell_returns_avg_fill(eng, monkeypatch):
+    """Paper SELL through _submit_order returns simulated avg bid price."""
+    monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
+    eng.state.up_bids = {0.55: 100.0}
+    ok, err, fill = eng._submit_order(
+        token_id="UP_TOKEN", direction="UP", order_type="FOK",
+        price=None, size=10.0, side=SELL,
+    )
+    assert ok is True
+    assert err is None
+    assert fill == pytest.approx(0.55)
+
+
+def test_submit_order_paper_insufficient_liq_propagates(eng, monkeypatch):
+    """insufficient_liq from _simulate_paper_fill propagates through _submit_order."""
+    monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
+    eng.state.up_asks = {0.45: 1.0}                    # only $0.45 of liquidity
+    ok, err, fill = eng._submit_order(
+        token_id="UP_TOKEN", direction="UP", order_type="FOK",
+        price=None, size=10.00, side=BUY,
+    )
+    assert ok is False
+    assert err == "insufficient_liq"
+    assert fill == 0.0
