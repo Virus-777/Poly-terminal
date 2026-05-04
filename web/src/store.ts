@@ -351,10 +351,24 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
+// Total cost (entry-price × shares) of every currently-open holding.
+// The cash-only paper balance subtracts this from realized P&L so the
+// headline drops by the full trade cost on buy and rises by the full
+// proceeds on sell — matching a literal wallet view.
+export function openPositionsCost(
+  holdingUp:   Holding | null,
+  holdingDown: Holding | null,
+): number {
+  let cost = 0;
+  if (holdingUp)   cost += holdingUp.entryPrice   * holdingUp.shares;
+  if (holdingDown) cost += holdingDown.entryPrice * holdingDown.shares;
+  return cost;
+}
+
 // Unrealized P&L on currently-open holdings, marked-to-market against the
-// top bid (the price we'd realize if we sold right now). Used by the paper
-// equity display so the headline balance reflects true wealth at all times,
-// not just realized P&L from closed trades.
+// top bid (the price we'd realize if we sold right now). Used as a
+// secondary breakdown row alongside the cash-only headline so the operator
+// can see how open positions are tracking without conflating cash and MTM.
 //
 // Returns 0 when no positions are open or the bid book is empty (no MTM
 // reference available).

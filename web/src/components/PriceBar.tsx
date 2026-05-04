@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useStore, unrealizedPnl } from '../store';
+import { useStore, openPositionsCost } from '../store';
 import { fmtUSD, fmtChange } from '../format';
 
 function ConnDot({ on, label }: { on: boolean; label: string }) {
@@ -33,17 +33,15 @@ export default function PriceBar() {
   const dailyKilled      = useStore(s => s.auto.dailyKilled);
   const holdingUp        = useStore(s => s.auto.holdingUp);
   const holdingDown      = useStore(s => s.auto.holdingDown);
-  const upSell           = useStore(s => s.orderbook.upSell);
-  const downSell         = useStore(s => s.orderbook.downSell);
 
   const change          = fmtChange(btc.price - btc.prev);
-  // Paper equity = init + realized P&L today + unrealized P&L on open positions.
-  // Marked-to-market against the current top bid (the price we'd realize if we
-  // sold now). Updates continuously as the book moves while a position is held.
-  const unrealized      = unrealizedPnl(holdingUp, holdingDown, upSell, downSell);
-  const totalPnl        = realizedPnlToday + unrealized;
-  const paperBal        = paperBalanceInit + totalPnl;
-  const paperPnlSign    = totalPnl >= 0 ? 'up' : 'down';
+  // Cash-only paper balance: drops by the full trade cost on buy and rises
+  // by the full proceeds on sell. Open positions' value is intentionally NOT
+  // added back — this models the literal wallet, not equity.
+  //   cash = init + realized_pnl_today − cost_of_open_positions
+  const openCost        = openPositionsCost(holdingUp, holdingDown);
+  const paperBal        = paperBalanceInit + realizedPnlToday - openCost;
+  const paperPnlSign    = realizedPnlToday >= 0 ? 'up' : 'down';
 
   return (
     <div className="h-12 border-b border-border flex items-center px-4 bg-bg-elev gap-4 text-sm">
@@ -82,12 +80,11 @@ export default function PriceBar() {
           <span
             className={`tabular-nums text-xs ${paperPnlSign === 'up' ? 'text-green-500' : 'text-red-500'}`}
             title={
-              `Total P&L = realized ${(realizedPnlToday >= 0 ? '+' : '') + realizedPnlToday.toFixed(2)}` +
-              ` + unrealized ${(unrealized >= 0 ? '+' : '') + unrealized.toFixed(2)}` +
-              ` (open-position MTM at top bid)`
+              `Realized P&L today (booked profit from closed trades). ` +
+              `Paper bal is wallet cash: init + realized − open-position cost ($${openCost.toFixed(2)} currently committed).`
             }
           >
-            {(totalPnl >= 0 ? '+' : '') + totalPnl.toFixed(2)}
+            {(realizedPnlToday >= 0 ? '+' : '') + realizedPnlToday.toFixed(2)}
           </span>
         </>
       ) : (

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useStore, applyEvent, unrealizedPnl } from './store';
+import { useStore, applyEvent, unrealizedPnl, openPositionsCost } from './store';
 import type { Holding } from './store';
 import type { WireEvent, WireEngineState } from './types';
 
@@ -174,5 +174,47 @@ describe('unrealizedPnl', () => {
     // upSell = 0 means no MTM reference; UP holding contributes 0.
     expect(unrealizedPnl(upHolding, null, 0, 0)).toBe(0);
     expect(unrealizedPnl(null, downHolding, 0, 0)).toBe(0);
+  });
+});
+
+describe('openPositionsCost', () => {
+  const upHolding: Holding = {
+    direction: 'UP', token: '0xup', entryPrice: 0.50, shares: 3.0, ts: '01-15 14:00',
+  };
+  const downHolding: Holding = {
+    direction: 'DOWN', token: '0xdn', entryPrice: 0.40, shares: 5.0, ts: '01-15 14:00',
+  };
+
+  it('returns 0 with no positions', () => {
+    expect(openPositionsCost(null, null)).toBe(0);
+  });
+
+  it('returns UP entry × shares for UP-only', () => {
+    // 0.50 × 3.0 = 1.50
+    expect(openPositionsCost(upHolding, null)).toBeCloseTo(1.50, 6);
+  });
+
+  it('returns DOWN entry × shares for DOWN-only', () => {
+    // 0.40 × 5.0 = 2.00
+    expect(openPositionsCost(null, downHolding)).toBeCloseTo(2.00, 6);
+  });
+
+  it('sums both sides', () => {
+    // 1.50 + 2.00 = 3.50
+    expect(openPositionsCost(upHolding, downHolding)).toBeCloseTo(3.50, 6);
+  });
+
+  it('matches the user-reported scenario: $50.27 → $48.77 after $1.50 BUY DOWN at 0.470', () => {
+    // shares = 1.50 / 0.470 = 3.191489…
+    // cost = 0.470 × 3.191489 = 1.50 (definitionally)
+    const buyDown: Holding = {
+      direction: 'DOWN', token: '0xdn', entryPrice: 0.470, shares: 1.50 / 0.470, ts: '08-11 11:00',
+    };
+    const init = 50.0;
+    const realized = 0.27;
+    const cost = openPositionsCost(null, buyDown);
+    expect(cost).toBeCloseTo(1.50, 6);
+    const cash = init + realized - cost;
+    expect(cash).toBeCloseTo(48.77, 2);
   });
 });

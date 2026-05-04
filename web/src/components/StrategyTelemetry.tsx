@@ -1,4 +1,4 @@
-import { useStore, unrealizedPnl } from '../store';
+import { useStore, unrealizedPnl, openPositionsCost } from '../store';
 import { fmtUSD } from '../format';
 
 function pct(v: number): string {
@@ -17,14 +17,17 @@ export default function StrategyTelemetry() {
   const sigma      = auto.sigmaPerSec;
   const realized   = auto.realizedPnlToday;
   const killed     = auto.dailyKilled;
-  // Equity = init + realized + unrealized (open-position MTM at top bid).
+  // Cash-only paper balance: init + realized − cost of currently-open positions.
+  // Drops by full trade cost on buy; rises by full proceeds on sell.
+  const openCost   = openPositionsCost(auto.holdingUp, auto.holdingDown);
+  const paperBal   = paperBalanceInit + realized - openCost;
+  // Unrealized row stays as a breakdown so the operator can see how open
+  // positions are tracking without conflating cash and MTM.
   const unrealized = unrealizedPnl(auto.holdingUp, auto.holdingDown, upSell, downSell);
-  const totalPnl   = realized + unrealized;
-  const paperBal   = paperBalanceInit + totalPnl;
 
   const realizedColor   = realized   >= 0 ? 'text-green-500' : 'text-red-500';
   const unrealizedColor = unrealized >= 0 ? 'text-green-500' : 'text-red-500';
-  const totalColor      = totalPnl   >= 0 ? 'text-green-500' : 'text-red-500';
+  const balColor        = paperBal   >= paperBalanceInit ? 'text-green-500' : 'text-red-500';
 
   return (
     <div className="space-y-1.5 text-xs">
@@ -71,8 +74,8 @@ export default function StrategyTelemetry() {
             </div>
             <div />
             <div className="flex justify-between col-span-2 pt-1 border-t border-border mt-1">
-              <span className="text-text-dim">Paper balance</span>
-              <span className={totalColor}>{fmtUSD(paperBal)}</span>
+              <span className="text-text-dim" title="Wallet cash: init + realized − cost of open positions">Paper balance</span>
+              <span className={balColor}>{fmtUSD(paperBal)}</span>
             </div>
           </>
         )}
