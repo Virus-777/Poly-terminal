@@ -69,3 +69,60 @@ def test_paper_fill_sell_walks_book(eng):
     assert ok is True
     assert err is None
     assert avg_price == pytest.approx(0.543)
+
+
+def test_paper_fill_buy_empty_book_returns_no_liq(eng):
+    eng.state.up_asks = {}
+    ok, err, avg_price = eng._simulate_paper_fill(
+        side=BUY, token_id="UP_TOKEN", direction="UP",
+        requested_usd=1.50, requested_shares=None,
+    )
+    assert ok is False
+    assert err == "no_liq"
+    assert avg_price == 0.0
+
+
+def test_paper_fill_buy_insufficient_liq(eng):
+    """Total ask liquidity < requested USD -> insufficient_liq."""
+    eng.state.up_asks = {0.45: 1.0}                    # only $0.45 of liquidity
+    ok, err, avg_price = eng._simulate_paper_fill(
+        side=BUY, token_id="UP_TOKEN", direction="UP",
+        requested_usd=10.00, requested_shares=None,
+    )
+    assert ok is False
+    assert err == "insufficient_liq"
+    assert avg_price == 0.0
+
+
+def test_paper_fill_sell_empty_book(eng):
+    eng.state.up_bids = {}
+    ok, err, avg_price = eng._simulate_paper_fill(
+        side=SELL, token_id="UP_TOKEN", direction="UP",
+        requested_usd=None, requested_shares=10.0,
+    )
+    assert ok is False
+    assert err == "no_liq"
+    assert avg_price == 0.0
+
+
+def test_paper_fill_sell_insufficient_liq(eng):
+    eng.state.up_bids = {0.55: 5.0}                    # only 5 shares of bid
+    ok, err, avg_price = eng._simulate_paper_fill(
+        side=SELL, token_id="UP_TOKEN", direction="UP",
+        requested_usd=None, requested_shares=10.0,
+    )
+    assert ok is False
+    assert err == "insufficient_liq"
+    assert avg_price == 0.0
+
+
+def test_paper_fill_buy_down_uses_down_asks(eng):
+    """Direction='DOWN' walks down_asks, not up_asks."""
+    eng.state.up_asks   = {0.45: 100.0}
+    eng.state.down_asks = {0.55: 100.0}
+    ok, err, avg_price = eng._simulate_paper_fill(
+        side=BUY, token_id="DOWN_TOKEN", direction="DOWN",
+        requested_usd=4.50, requested_shares=None,
+    )
+    assert ok is True
+    assert avg_price == pytest.approx(0.55)
