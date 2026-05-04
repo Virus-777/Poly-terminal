@@ -16,7 +16,12 @@ from config import (
     OrderArgs,
     OrderType,
     OUTCOME_TOKEN_DECIMALS,
-    STRAT_AUTO_SIZE,
+    STRAT_AUTO_SIZE_BASE,
+    STRAT_SIZE_T2_EDGE, STRAT_SIZE_T2_USD,
+    STRAT_SIZE_T3_EDGE, STRAT_SIZE_T3_USD,
+    STRAT_SIZE_T4_EDGE, STRAT_SIZE_T4_USD,
+    STRAT_SIZE_FAIR_MAX,
+    STRAT_PAPER_REJECT_PROB,
     STRAT_DEEP_ITM_THRESHOLD,
     STRAT_MIN_EDGE,
     STRAT_MAX_ENTRY_PRICE,
@@ -38,6 +43,15 @@ from strategy_pricing import compute_fair, compute_sigma
 from strategy_signals import (
     EntryGates, ExitGates,
     should_enter, should_exit,
+)
+from strategy_sizing import SizeTiers, compute_size
+
+SIZE_TIERS = SizeTiers(
+    base=STRAT_AUTO_SIZE_BASE,
+    t2_edge=STRAT_SIZE_T2_EDGE, t2_usd=STRAT_SIZE_T2_USD,
+    t3_edge=STRAT_SIZE_T3_EDGE, t3_usd=STRAT_SIZE_T3_USD,
+    t4_edge=STRAT_SIZE_T4_EDGE, t4_usd=STRAT_SIZE_T4_USD,
+    fair_max=STRAT_SIZE_FAIR_MAX,
 )
 
 
@@ -209,11 +223,13 @@ class StrategyMixin:
         if not candidates:
             return
 
-        # ── 6. Pick highest-edge side and enter ─────────────────────────
+        # ── 6. Pick highest-edge side, size by confidence, and enter ─────
         side, edge, ask, token_id = max(candidates, key=lambda c: c[1])
-        label = f"FV+{edge*100:.1f}c"
+        fair = fair_up if side == "UP" else fair_dn
+        size = compute_size(edge=edge, fair=fair, tiers=SIZE_TIERS)
+        label = f"FV+{edge*100:.1f}c x ${size:.2f}"
         await self._place_buy(
-            side, token_id, ask, STRAT_AUTO_SIZE, "FOK", label,
+            side, token_id, ask, size, "FOK", label,
         )
 
     # ── Place buy ────────────────────────────────────────────────────────────

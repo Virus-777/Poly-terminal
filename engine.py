@@ -169,13 +169,13 @@ class BotEngine(StrategyMixin):
 
     # ── Strategy v2 helper methods ──────────────────────────────────────
     def _preflight_ok(self) -> bool:
-        from config import STRAT_AUTO_SIZE, STRAT_PAPER_MODE
+        from config import STRAT_AUTO_SIZE_BASE, STRAT_PAPER_MODE
         if self._clob is None:                  return False
         if self.state.market is None:           return False
         if self.state.target_price <= 0:        return False
         # Paper mode: skip the real-balance gate so the strategy can run
         # end-to-end against synthetic fills without funded USDC.
-        if not STRAT_PAPER_MODE and self.state.balance < STRAT_AUTO_SIZE:
+        if not STRAT_PAPER_MODE and self.state.balance < STRAT_AUTO_SIZE_BASE:
             return False
         return True
 

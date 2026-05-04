@@ -49,9 +49,9 @@ def test_preflight_blocks_without_target():
 
 
 def test_preflight_blocks_when_balance_below_size():
-    from config import STRAT_AUTO_SIZE
+    from config import STRAT_AUTO_SIZE_BASE
     eng = _make_engine_with_market()
-    eng.state.balance = STRAT_AUTO_SIZE - 0.01
+    eng.state.balance = STRAT_AUTO_SIZE_BASE - 0.01
     assert eng._preflight_ok() is False
 
 
