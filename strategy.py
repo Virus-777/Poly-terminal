@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import random
 import re
 import time
 from datetime import datetime
@@ -64,6 +65,9 @@ class StrategyMixin:
     Submits orders via `self._submit_order(...)` (synchronous; runs in `asyncio.to_thread`).
     """
 
+    # Injection point for tests: monkeypatch to a deterministic value.
+    _paper_rng = staticmethod(random.random)
+
     # ── Emit a trade event (used by buy/sell paths) ──────────────────────────
     def _emit_trade(
         self, *, action: str, direction: str, reason: str,
@@ -85,7 +89,7 @@ class StrategyMixin:
 
     # ── Paper-mode book-walking fill simulator ───────────────────────────────
     def _simulate_paper_fill(
-        self, *, side: str, token_id: str, direction: str,
+        self, *, side: str, _token_id: str, direction: str,
         requested_usd: Optional[float], requested_shares: Optional[float],
     ) -> tuple[bool, Optional[str], float]:
         """Walk the visible book to estimate a realistic FOK fill.
@@ -104,7 +108,8 @@ class StrategyMixin:
             levels = sorted(book.items(), key=lambda kv: kv[0])             # asks ascending
             if not levels:
                 return False, "no_liq", 0.0
-            assert requested_usd is not None, "BUY requires requested_usd"
+            if requested_usd is None:
+                raise ValueError("BUY requires requested_usd")
             target_usd = float(requested_usd)
             consumed_usd, consumed_shares = 0.0, 0.0
             for price, shares_at_level in levels:
@@ -127,7 +132,8 @@ class StrategyMixin:
         levels = sorted(book.items(), key=lambda kv: kv[0], reverse=True)   # bids descending
         if not levels:
             return False, "no_liq", 0.0
-        assert requested_shares is not None, "SELL requires requested_shares"
+        if requested_shares is None:
+            raise ValueError("SELL requires requested_shares")
         target_shares = float(requested_shares)
         consumed_usd, consumed_shares = 0.0, 0.0
         for price, shares_at_level in levels:
@@ -338,16 +344,17 @@ class StrategyMixin:
             f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
         )
         try:
-            ok, err = await asyncio.to_thread(
+            ok, err, fill_price = await asyncio.to_thread(
                 self._submit_order, token_id, direction, order_type, price_arg, actual_size, _BUY,
             )
+            effective_price = fill_price if fill_price > 0 else token_price
             if ok:
-                shares = round(actual_size / token_price, 6) if token_price else 0.0
+                shares = round(actual_size / effective_price, 6) if effective_price else 0.0
                 ts_now = datetime.now().strftime("%m-%d %H:%M")
                 from engine import Holding
                 holding = Holding(
                     direction=direction, token=token_id,
-                    entry_price=token_price, shares=shares, ts=ts_now,
+                    entry_price=effective_price, shares=shares, ts=ts_now,
                 )
                 if direction == "UP":
                     self.state.auto.holding_up = holding
@@ -357,7 +364,7 @@ class StrategyMixin:
                 self._broadcast_auto_state()
                 self._emit_trade(
                     action="buy", direction=direction, reason=label,
-                    price=token_price, size=actual_size, status="confirmed",
+                    price=effective_price, size=actual_size, status="confirmed",
                 )
             else:
                 self._emit_trade(
@@ -399,12 +406,13 @@ class StrategyMixin:
             f"PnL≈${pnl:+.2f}  T={T}s"
         )
         try:
-            ok, err = await asyncio.to_thread(
+            ok, err, fill_price = await asyncio.to_thread(
                 self._submit_order, token_id, direction, order_type, price_arg, size, _SELL,
             )
+            effective_price = fill_price if fill_price > 0 else token_price
             if ok:
-                # P&L accounting for kill-switch and circuit breaker.
-                pnl_usd = (token_price - entry) * size
+                # P&L accounting uses the actual realized fill, not the snapshot top-bid.
+                pnl_usd = (effective_price - entry) * size
                 self._daily_pnl.add(pnl_usd)
                 self._breaker.on_close(pnl_usd)
                 self.state.auto.realized_pnl_today = self._daily_pnl.realized
@@ -419,7 +427,7 @@ class StrategyMixin:
                 self._broadcast_auto_state()
                 self._emit_trade(
                     action="sell", direction=direction, reason=reason,
-                    price=token_price, size=size, status="confirmed",
+                    price=effective_price, size=size, status="confirmed",
                 )
             else:
                 self._emit_trade(
@@ -463,21 +471,35 @@ class StrategyMixin:
         m = re.search(r"balance:\s*(\d+)", err, re.I)
         return int(m.group(1)) if m else None
 
-    # ── Order submission (sync, runs in thread) — returns (ok, err_msg) ──────
+    # ── Order submission (sync, runs in thread) — returns (ok, err_msg, fill_price) ──────
     def _submit_order(
         self, token_id: str, direction: str, order_type: str,
         price: Optional[float], size: float, side: str,
-    ) -> tuple[bool, Optional[str]]:
-        # Paper mode: simulate a successful fill at the requested price.
+    ) -> tuple[bool, Optional[str], float]:
+        # ── Paper mode: book-walk simulation with optional latency reject ──
         from config import STRAT_PAPER_MODE
         if STRAT_PAPER_MODE:
             side_label = "BUY" if side == _BUY else "SELL"
             sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
-            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} price={price}")
-            self.log_trade(
-                f"📝 PAPER {side_label} {direction}  size={sz_log}  price={price}"
+
+            if self._paper_rng() < STRAT_PAPER_REJECT_PROB:
+                self.log("auto", f"📝 PAPER {side_label} {direction} REJECTED — paper_latency_reject")
+                self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  FAILED (paper_latency_reject)")
+                return False, "paper_latency_reject", 0.0
+
+            ok, err, avg_price = self._simulate_paper_fill(
+                side=side, _token_id=token_id, direction=direction,
+                requested_usd=(size if side == _BUY else None),
+                requested_shares=(size if side == _SELL else None),
             )
-            return True, None
+            if not ok:
+                self.log("auto", f"📝 PAPER {side_label} {direction} FAILED — {err}")
+                self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  FAILED ({err})")
+                return False, err, 0.0
+
+            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} avg_fill={avg_price:.4f}")
+            self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  avg_fill={avg_price:.4f}")
+            return True, None, avg_price
 
         side_label = "BUY" if side == _BUY else "SELL"
         work_size  = size
@@ -486,7 +508,7 @@ class StrategyMixin:
                 amt = self._cap_sell_shares(token_id, work_size) if side == _SELL else work_size
                 if side == _SELL and amt <= 0:
                     self.log("auto", f"✗ SELL {direction} FAILED: no spendable shares", level="error")
-                    return False, "no spendable shares"
+                    return False, "no spendable shares", 0.0
 
                 if order_type == "FOK":
                     order = self._clob.create_market_order(MarketOrderArgs(
@@ -512,7 +534,7 @@ class StrategyMixin:
                     f"✓ {side_label} {direction}  size={sz_log}  price={price}  "
                     f"id={oid}  status={status}"
                 )
-                return True, None
+                return True, None, 0.0
 
             except Exception as e:
                 raw = e.args[0] if e.args else e
@@ -531,7 +553,7 @@ class StrategyMixin:
                 if side == _BUY and any(k in err.lower() for k in
                                         ("insufficient", "not enough", "balance", "allowance")):
                     self._auto_stop(f"Insufficient USDC – BUY {direction} ${work_size:.2f}: {err}")
-                    return False, err
+                    return False, err, 0.0
 
                 if side == _SELL and attempt == 0:
                     raw_bal = self._parse_raw_balance_from_clob_error(err)
@@ -546,6 +568,6 @@ class StrategyMixin:
                     continue
 
                 self.log("auto", f"✗ {side_label} {direction} FAILED: {err}", level="error")
-                return False, err
+                return False, err, 0.0
 
-        return False, "exhausted attempts"
+        return False, "exhausted attempts", 0.0
