@@ -48,8 +48,11 @@ def test_preflight_blocks_without_target():
     assert eng._preflight_ok() is False
 
 
-def test_preflight_blocks_when_balance_below_size():
+def test_preflight_blocks_when_balance_below_size(monkeypatch):
+    import config
     from config import STRAT_AUTO_SIZE_BASE
+    # Force live mode so the real-balance gate fires (paper bypasses it).
+    monkeypatch.setattr(config, "STRAT_PAPER_MODE", False)
     eng = _make_engine_with_market()
     eng.state.balance = STRAT_AUTO_SIZE_BASE - 0.01
     assert eng._preflight_ok() is False

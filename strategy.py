@@ -268,8 +268,19 @@ class StrategyMixin:
             t_entry_max=STRAT_T_ENTRY_MAX,
         )
 
+        # Directional gate: only consider the side currently in-the-money.
+        # Mirrors the safety-skip in _place_buy so we don't pick a side
+        # that would just be rejected downstream (the previous behavior
+        # spammed "BUY UP skipped" on every tick when BTC < target without
+        # ever trying DOWN). When target_price is 0 we have no reference
+        # point yet — skip both sides this tick.
+        bp  = btc_price
+        tgt = self.state.target_price
+        up_dir_ok = (tgt > 0 and bp > tgt)
+        dn_dir_ok = (tgt > 0 and bp < tgt)
+
         candidates: list[tuple[str, float, float, str]] = []
-        if should_enter(
+        if up_dir_ok and should_enter(
             fair=fair_up, ask=up_ask, depth_usd=up_depth, T=T,
             has_this_side=self.state.auto.holding_up is not None,
             has_other_side=self.state.auto.holding_down is not None,
@@ -277,7 +288,7 @@ class StrategyMixin:
         ):
             candidates.append(("UP", fair_up - up_ask, up_ask, m.up_token))
 
-        if should_enter(
+        if dn_dir_ok and should_enter(
             fair=fair_dn, ask=dn_ask, depth_usd=dn_depth, T=T,
             has_this_side=self.state.auto.holding_down is not None,
             has_other_side=self.state.auto.holding_up is not None,
