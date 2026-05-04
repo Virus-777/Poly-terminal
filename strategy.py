@@ -22,7 +22,6 @@ from config import (
     STRAT_SIZE_T3_EDGE, STRAT_SIZE_T3_USD,
     STRAT_SIZE_T4_EDGE, STRAT_SIZE_T4_USD,
     STRAT_SIZE_FAIR_MAX,
-    STRAT_PAPER_REJECT_PROB,
     STRAT_DEEP_ITM_THRESHOLD,
     STRAT_MIN_EDGE,
     STRAT_MAX_ENTRY_PRICE,
@@ -89,7 +88,7 @@ class StrategyMixin:
 
     # ── Paper-mode book-walking fill simulator ───────────────────────────────
     def _simulate_paper_fill(
-        self, *, side: str, _token_id: str, direction: str,
+        self, *, side: str, direction: str,
         requested_usd: Optional[float], requested_shares: Optional[float],
     ) -> tuple[bool, Optional[str], float]:
         """Walk the visible book to estimate a realistic FOK fill.
@@ -477,7 +476,7 @@ class StrategyMixin:
         price: Optional[float], size: float, side: str,
     ) -> tuple[bool, Optional[str], float]:
         # ── Paper mode: book-walk simulation with optional latency reject ──
-        from config import STRAT_PAPER_MODE
+        from config import STRAT_PAPER_MODE, STRAT_PAPER_REJECT_PROB
         if STRAT_PAPER_MODE:
             side_label = "BUY" if side == _BUY else "SELL"
             sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
@@ -488,7 +487,7 @@ class StrategyMixin:
                 return False, "paper_latency_reject", 0.0
 
             ok, err, avg_price = self._simulate_paper_fill(
-                side=side, _token_id=token_id, direction=direction,
+                side=side, direction=direction,
                 requested_usd=(size if side == _BUY else None),
                 requested_shares=(size if side == _SELL else None),
             )

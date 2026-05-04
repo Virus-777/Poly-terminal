@@ -22,7 +22,7 @@ def test_paper_fill_buy_single_level(eng):
     """BUY against a single-level ask book fills at exactly that level."""
     eng.state.up_asks = {0.45: 100.0}                 # 100 shares @ $0.45
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=BUY, _token_id="UP_TOKEN", direction="UP",
+        side=BUY, direction="UP",
         requested_usd=4.50, requested_shares=None,
     )
     assert ok is True
@@ -37,7 +37,7 @@ def test_paper_fill_buy_walks_book(eng):
     # Total shares: 5 + 2.75/0.46 ≈ 5 + 5.978 = 10.978
     # Avg price: 5 / 10.978 ≈ 0.4554
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=BUY, _token_id="UP_TOKEN", direction="UP",
+        side=BUY, direction="UP",
         requested_usd=5.00, requested_shares=None,
     )
     assert ok is True
@@ -49,7 +49,7 @@ def test_paper_fill_sell_single_level(eng):
     """SELL against a single-level bid book fills at exactly that level."""
     eng.state.up_bids = {0.55: 100.0}
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=SELL, _token_id="UP_TOKEN", direction="UP",
+        side=SELL, direction="UP",
         requested_usd=None, requested_shares=10.0,
     )
     assert ok is True
@@ -63,7 +63,7 @@ def test_paper_fill_sell_walks_book(eng):
     # Sell 10 shares: 3 @ $0.55 + 7 @ $0.54
     # Avg = (3*0.55 + 7*0.54) / 10 = (1.65 + 3.78) / 10 = 0.543
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=SELL, _token_id="UP_TOKEN", direction="UP",
+        side=SELL, direction="UP",
         requested_usd=None, requested_shares=10.0,
     )
     assert ok is True
@@ -74,7 +74,7 @@ def test_paper_fill_sell_walks_book(eng):
 def test_paper_fill_buy_empty_book_returns_no_liq(eng):
     eng.state.up_asks = {}
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=BUY, _token_id="UP_TOKEN", direction="UP",
+        side=BUY, direction="UP",
         requested_usd=1.50, requested_shares=None,
     )
     assert ok is False
@@ -86,7 +86,7 @@ def test_paper_fill_buy_insufficient_liq(eng):
     """Total ask liquidity < requested USD -> insufficient_liq."""
     eng.state.up_asks = {0.45: 1.0}                    # only $0.45 of liquidity
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=BUY, _token_id="UP_TOKEN", direction="UP",
+        side=BUY, direction="UP",
         requested_usd=10.00, requested_shares=None,
     )
     assert ok is False
@@ -97,7 +97,7 @@ def test_paper_fill_buy_insufficient_liq(eng):
 def test_paper_fill_sell_empty_book(eng):
     eng.state.up_bids = {}
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=SELL, _token_id="UP_TOKEN", direction="UP",
+        side=SELL, direction="UP",
         requested_usd=None, requested_shares=10.0,
     )
     assert ok is False
@@ -108,7 +108,7 @@ def test_paper_fill_sell_empty_book(eng):
 def test_paper_fill_sell_insufficient_liq(eng):
     eng.state.up_bids = {0.55: 5.0}                    # only 5 shares of bid
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=SELL, _token_id="UP_TOKEN", direction="UP",
+        side=SELL, direction="UP",
         requested_usd=None, requested_shares=10.0,
     )
     assert ok is False
@@ -121,7 +121,7 @@ def test_paper_fill_buy_down_uses_down_asks(eng):
     eng.state.up_asks   = {0.45: 100.0}
     eng.state.down_asks = {0.55: 100.0}
     ok, err, avg_price = eng._simulate_paper_fill(
-        side=BUY, _token_id="DOWN_TOKEN", direction="DOWN",
+        side=BUY, direction="DOWN",
         requested_usd=4.50, requested_shares=None,
     )
     assert ok is True
