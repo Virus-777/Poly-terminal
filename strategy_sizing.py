@@ -24,5 +24,13 @@ class SizeTiers:
 
 
 def compute_size(*, edge: float, fair: float, tiers: SizeTiers) -> float:
-    """Map (edge, fair) -> USD size via discrete tiers. Pure function."""
-    raise NotImplementedError
+    """Map (edge, fair) -> USD size via discrete tiers.
+
+    Priority: fair_max override > t4 > t3 > t2 > base.
+    Half-open intervals: edge in [t2_edge, t3_edge) -> t2_usd, etc.
+    """
+    if fair >= tiers.fair_max:    return tiers.t4_usd
+    if edge >= tiers.t4_edge:     return tiers.t4_usd
+    if edge >= tiers.t3_edge:     return tiers.t3_usd
+    if edge >= tiers.t2_edge:     return tiers.t2_usd
+    return tiers.base
