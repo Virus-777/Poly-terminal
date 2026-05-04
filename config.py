@@ -41,6 +41,12 @@ STRAT_SIZE_FAIR_MAX  = float(os.getenv("STRAT_SIZE_FAIR_MAX",  "0.92"))
 # Paper-mode realism — random FOK reject probability (latency simulation).
 STRAT_PAPER_REJECT_PROB = float(os.getenv("STRAT_PAPER_REJECT_PROB", "0.01"))
 
+# Spike-entry trigger: |2-second BTC change| in USD that fires an
+# immediate top-tier entry on the post-spike in-the-money side, skipping
+# the fair-value edge gate. Higher = fewer trips, smaller = faster
+# reaction with more false positives.
+STRAT_SPIKE_THRESHOLD = float(os.getenv("STRAT_SPIKE_THRESHOLD", "10.0"))
+
 STRAT_CONSEC_LOSS_LIMIT  = int(  os.getenv("STRAT_CONSEC_LOSS_LIMIT",  "5"))
 STRAT_BREAKER_PAUSE_SEC  = float(os.getenv("STRAT_BREAKER_PAUSE_SEC",  "60"))
 STRAT_SIGMA_LOOKBACK_SEC = float(os.getenv("STRAT_SIGMA_LOOKBACK_SEC", "60"))
