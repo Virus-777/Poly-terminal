@@ -83,6 +83,66 @@ class StrategyMixin:
             },
         })
 
+    # ── Paper-mode book-walking fill simulator ───────────────────────────────
+    def _simulate_paper_fill(
+        self, *, side: str, token_id: str, direction: str,
+        requested_usd: Optional[float], requested_shares: Optional[float],
+    ) -> tuple[bool, Optional[str], float]:
+        """Walk the visible book to estimate a realistic FOK fill.
+
+        Returns (ok, err, avg_fill_price). avg_fill_price is 0.0 on failure.
+
+        BUY: walks ask book ascending; consume until consumed_usd >= requested_usd.
+        SELL: walks bid book descending; consume until consumed_shares >= requested_shares.
+
+        Failure modes (all return ok=False):
+          - "no_liq"           — book is empty
+          - "insufficient_liq" — cumulative liquidity at any price < requested
+        """
+        if side == _BUY:
+            book = self.state.up_asks if direction == "UP" else self.state.down_asks
+            levels = sorted(book.items(), key=lambda kv: kv[0])             # asks ascending
+            if not levels:
+                return False, "no_liq", 0.0
+            assert requested_usd is not None, "BUY requires requested_usd"
+            target_usd = float(requested_usd)
+            consumed_usd, consumed_shares = 0.0, 0.0
+            for price, shares_at_level in levels:
+                level_usd = price * shares_at_level
+                remaining_usd = target_usd - consumed_usd
+                if remaining_usd <= level_usd:
+                    take_shares = remaining_usd / price
+                    consumed_shares += take_shares
+                    consumed_usd += take_shares * price
+                    break
+                consumed_usd += level_usd
+                consumed_shares += shares_at_level
+            else:
+                return False, "insufficient_liq", 0.0
+            avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+            return True, None, avg_price
+
+        # SELL
+        book = self.state.up_bids if direction == "UP" else self.state.down_bids
+        levels = sorted(book.items(), key=lambda kv: kv[0], reverse=True)   # bids descending
+        if not levels:
+            return False, "no_liq", 0.0
+        assert requested_shares is not None, "SELL requires requested_shares"
+        target_shares = float(requested_shares)
+        consumed_usd, consumed_shares = 0.0, 0.0
+        for price, shares_at_level in levels:
+            remaining_shares = target_shares - consumed_shares
+            if remaining_shares <= shares_at_level:
+                consumed_shares += remaining_shares
+                consumed_usd += remaining_shares * price
+                break
+            consumed_shares += shares_at_level
+            consumed_usd += shares_at_level * price
+        else:
+            return False, "insufficient_liq", 0.0
+        avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+        return True, None, avg_price
+
     # ── Auto-trade toggle / config / stop ────────────────────────────────────
     def toggle_auto(self) -> dict:
         self.state.auto.enabled = not self.state.auto.enabled
