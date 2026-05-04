@@ -22,6 +22,8 @@ from config import (
     STRAT_SIZE_T3_EDGE, STRAT_SIZE_T3_USD,
     STRAT_SIZE_T4_EDGE, STRAT_SIZE_T4_USD,
     STRAT_SIZE_FAIR_MAX,
+    STRAT_PAPER_REJECT_PROB,
+    STRAT_SPIKE_THRESHOLD,
     STRAT_DEEP_ITM_THRESHOLD,
     STRAT_MIN_EDGE,
     STRAT_MAX_ENTRY_PRICE,
@@ -45,6 +47,7 @@ from strategy_signals import (
     should_enter, should_exit,
 )
 from strategy_sizing import SizeTiers, compute_size
+from strategy_spike import should_spike_enter
 
 SIZE_TIERS = SizeTiers(
     base=STRAT_AUTO_SIZE_BASE,
@@ -188,8 +191,8 @@ class StrategyMixin:
         asyncio.ensure_future(self._check_main_signal(price, change_2s))
 
     # ── Main signal check (every Pyth tick ~400ms) ───────────────────────────
-    async def _check_main_signal(self, btc_price: float, _change_2s_unused: float) -> None:
-        """Strategy v2: fair-value latency scalper. Per-tick orchestrator."""
+    async def _check_main_signal(self, btc_price: float, change_2s: float) -> None:
+        """Strategy v2: fair-value latency scalper + spike fast-path. Per-tick orchestrator."""
         self.state.auto.signal_pending = False
         # INVARIANT: Do not introduce awaits between this line and the
         # _place_buy/_place_sell calls below. The busy/signal_pending
@@ -255,6 +258,39 @@ class StrategyMixin:
 
         # ── 4. Spread / liquidity sanity ─────────────────────────────────
         if not self._book_sane():
+            return
+
+        # ── 4b. Spike-entry fast-path ────────────────────────────────────
+        # When BTC moves rapidly (|change_2s| >= STRAT_SPIKE_THRESHOLD),
+        # buy the in-the-money-after-spike side at top tier, skipping the
+        # fair-value edge gate. Every other risk/sanity gate still applies.
+        spike_side = should_spike_enter(
+            change_2s=change_2s,
+            btc_price=btc_price,
+            target_price=self.state.target_price,
+            threshold=STRAT_SPIKE_THRESHOLD,
+        )
+        if spike_side is not None:
+            # Hedge-off + pyramid-off: skip if we'd double up or hedge.
+            has_this = (self.state.auto.holding_up   if spike_side == "UP"
+                        else self.state.auto.holding_down) is not None
+            has_other = (self.state.auto.holding_down if spike_side == "UP"
+                         else self.state.auto.holding_up) is not None
+            if has_this or has_other:
+                return
+            # Same T window, max-entry-price, and book-depth gates as fair-value path.
+            if T < STRAT_T_ENTRY_MIN or T > STRAT_T_ENTRY_MAX:
+                return
+            ask, depth = self._top_ask_with_depth(spike_side)
+            if ask <= 0.0 or ask > STRAT_MAX_ENTRY_PRICE:
+                return
+            if depth < STRAT_MIN_BOOK_DEPTH:
+                return
+            token_id = m.up_token if spike_side == "UP" else m.down_token
+            label = f"SPIKE{change_2s:+.1f} x ${STRAT_SIZE_T4_USD:.2f}"
+            await self._place_buy(
+                spike_side, token_id, ask, STRAT_SIZE_T4_USD, "FOK", label,
+            )
             return
 
         # ── 5. Compute edges; pick best side ─────────────────────────────
