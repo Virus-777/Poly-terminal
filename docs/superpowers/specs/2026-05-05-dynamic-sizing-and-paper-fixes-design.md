@@ -22,8 +22,10 @@ confidence. Paper-trade analysis (2 202 sells over UTC 2026-05-04) shows:
   `STRAT_LAST_WINDOW_*`, `STRAT_STOP_LOSS`, `STRAT_MIN_ACCEL_*`,
   `STRAT_PRICE_CAP`, `STRAT_IDLE_BELOW_SECS`, `STRAT_MIN_HOLD_SECS`,
   `STRAT_STOP_LOSS_MIN_T`) — footgun: tuning them silently does nothing.
-- `auto.size` is hardcoded to `5.0` in `EngineState`, decoupled from the
-  actual `STRAT_AUTO_SIZE = 1.50` used at entry. UI lies.
+- (no change to `auto.size`: it's the **manual**-trade UI knob, defaulting
+  to `AUTO_SIZE_DEFAULT=5.0`, set via `AutoTradeForm`. The auto-trade
+  strategy never reads it — it uses `STRAT_AUTO_SIZE` directly. The two
+  are intentionally separate.)
 
 ## Goal
 
@@ -263,19 +265,14 @@ self._emit_trade(action="sell", direction=holding.direction,
                  size=holding.shares, status="confirmed")
 ```
 
-**`engine.py` `AutoState`** — default `size` reads from config:
+**`engine.py:172,178`** balance-gate references — rename
+`STRAT_AUTO_SIZE` → `STRAT_AUTO_SIZE_BASE`. The gate stays "skip auto if
+balance < base size"; tier-2/3/4 trades that exceed available balance
+will fail at order submission with a clear error rather than silently
+under-fill.
 
-```python
-@dataclass
-class AutoState:
-    enabled:    bool  = False
-    size:       float = field(default_factory=lambda: STRAT_AUTO_SIZE_BASE)
-    ...
-```
-
-Frontend (`store.ts:144` `emptyAuto`) keeps its hardcoded `5` only as a
-pre-snapshot placeholder — it gets overwritten by the snapshot's
-`auto.size` on first WS message, so no change needed there.
+(`AutoState.size` is the manual-trade UI knob and stays at `5.0`. The
+auto-trade strategy never reads it.)
 
 ## File map
 
@@ -284,7 +281,7 @@ pre-snapshot placeholder — it gets overwritten by the snapshot's
 | `strategy_sizing.py` | **new** — pure `compute_size()` + `SizeTiers` |
 | `config.py` | +9 vars (8 sizing + 1 paper reject); bump `T_ENTRY_MAX`, `SIGMA_CEIL` defaults |
 | `strategy.py` | sizing call in `_check_main_signal`; paper-fill simulator; use simulated fill price in `_place_buy`/`_place_sell` |
-| `engine.py` | `log_trade` resolution exits; `AutoState.size` default from config |
+| `engine.py` | `log_trade` resolution exits; rename `STRAT_AUTO_SIZE` → `STRAT_AUTO_SIZE_BASE` in balance gate |
 | `.env` | delete 13 dead v1 vars |
 | `.env.example` | replace `STRAT_AUTO_SIZE` with sizing tier vars |
 | `tests/test_strategy_sizing.py` | **new** — table-driven tier coverage, fair_max override, edge boundaries |
