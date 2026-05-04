@@ -126,3 +126,43 @@ def test_paper_fill_buy_down_uses_down_asks(eng):
     )
     assert ok is True
     assert avg_price == pytest.approx(0.55)
+
+
+def test_submit_order_paper_buy_returns_avg_fill(eng, monkeypatch):
+    """In paper mode, _submit_order returns the simulated avg fill price."""
+    monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
+    eng.state.up_asks = {0.45: 100.0}
+    ok, err, fill = eng._submit_order(
+        token_id="UP_TOKEN", direction="UP", order_type="FOK",
+        price=None, size=4.50, side=BUY,
+    )
+    assert ok is True
+    assert err is None
+    assert fill == pytest.approx(0.45)
+
+
+def test_submit_order_paper_latency_reject(eng, monkeypatch):
+    """When _paper_rng returns < STRAT_PAPER_REJECT_PROB, return False."""
+    monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.10)
+    eng._paper_rng = staticmethod(lambda: 0.05)        # below threshold
+    eng.state.up_asks = {0.45: 100.0}
+    ok, err, fill = eng._submit_order(
+        token_id="UP_TOKEN", direction="UP", order_type="FOK",
+        price=None, size=4.50, side=BUY,
+    )
+    assert ok is False
+    assert err == "paper_latency_reject"
+    assert fill == 0.0
+
+
+def test_submit_order_paper_no_liq_propagates(eng, monkeypatch):
+    """Empty book in paper mode -> (False, 'no_liq', 0.0)."""
+    monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
+    eng.state.up_asks = {}
+    ok, err, fill = eng._submit_order(
+        token_id="UP_TOKEN", direction="UP", order_type="FOK",
+        price=None, size=4.50, side=BUY,
+    )
+    assert ok is False
+    assert err == "no_liq"
+    assert fill == 0.0
