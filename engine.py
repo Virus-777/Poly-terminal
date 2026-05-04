@@ -353,6 +353,12 @@ class BotEngine(StrategyMixin):
                     f"⏰ {holding.direction} resolved {outcome} "
                     f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
                 )
+                self.log_trade(
+                    f"⏰ {holding.direction} resolved {outcome}  "
+                    f"entry={holding.entry_price:.3f}  "
+                    f"settle={settle_value_per_share:.0f}  "
+                    f"pnl={pnl_usd:+.2f}"
+                )
                 self._emit_trade(
                     action="sell",
                     direction=holding.direction,

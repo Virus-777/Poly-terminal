@@ -174,3 +174,44 @@ async def test_market_rotation_settles_both_sides_held():
     assert eng.state.auto.holding_up   is None
     assert eng.state.auto.holding_down is None
     assert eng.state.auto.buy_count    == 0
+
+
+@pytest.mark.asyncio
+async def test_market_rotation_settled_holding_calls_log_trade(monkeypatch):
+    """Window-resolution exits write a line via log_trade()."""
+    eng = BotEngine()
+    eng.state.target_price = 60_000.0
+    eng.state.btc_price    = 60_500.0       # UP wins
+    eng.state.auto.holding_up = Holding("UP", "0xup", 0.50, 3.0, "01-15 14:00")
+
+    captured: list[str] = []
+    monkeypatch.setattr(eng, "log_trade", lambda msg: captured.append(msg))
+
+    await eng._on_market_rotation(_make_market())
+
+    # Exactly one resolution line, formatted with the expected fields.
+    assert len(captured) == 1
+    line = captured[0]
+    assert "resolved WIN" in line
+    assert "entry=0.500" in line
+    assert "settle=1" in line
+    assert "pnl=" in line
+    # Sign of pnl: +1.50 for this case
+    assert "pnl=+1.50" in line
+
+
+@pytest.mark.asyncio
+async def test_market_rotation_settled_loser_calls_log_trade(monkeypatch):
+    eng = BotEngine()
+    eng.state.target_price = 60_000.0
+    eng.state.btc_price    = 59_500.0       # UP loses
+    eng.state.auto.holding_up = Holding("UP", "0xup", 0.50, 3.0, "01-15 14:00")
+
+    captured: list[str] = []
+    monkeypatch.setattr(eng, "log_trade", lambda msg: captured.append(msg))
+
+    await eng._on_market_rotation(_make_market())
+
+    assert len(captured) == 1
+    assert "resolved LOSS" in captured[0]
+    assert "pnl=-1.50" in captured[0]
