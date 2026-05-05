@@ -1,6 +1,5 @@
 """Tests for BotEngine._post_sl_cooldown_ok and last_sl_ts state."""
 import time
-import pytest
 
 from engine import BotEngine
 

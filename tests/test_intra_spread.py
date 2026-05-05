@@ -1,6 +1,4 @@
 """Tests for BotEngine._intra_side_spread_ok."""
-import pytest
-
 from engine import BotEngine
 
 
