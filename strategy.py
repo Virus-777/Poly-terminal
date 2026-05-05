@@ -22,6 +22,7 @@ from config import (
     STRAT_SIZE_T3_EDGE, STRAT_SIZE_T3_USD,
     STRAT_SIZE_T4_EDGE, STRAT_SIZE_T4_USD,
     STRAT_SIZE_FAIR_MAX,
+    STRAT_POST_SL_COOLDOWN_SEC,
     STRAT_SPIKE_THRESHOLD,
     STRAT_DEEP_ITM_THRESHOLD,
     STRAT_MIN_EDGE,
@@ -278,6 +279,9 @@ class StrategyMixin:
                          else self.state.auto.holding_up) is not None
             if has_this or has_other:
                 return
+            # Same post-SL cooldown gate as fair-value path.
+            if not self._post_sl_cooldown_ok(spike_side, STRAT_POST_SL_COOLDOWN_SEC):
+                return
             # Same T window, max-entry-price, and book-depth gates as fair-value path.
             if T < STRAT_T_ENTRY_MIN or T > STRAT_T_ENTRY_MAX:
                 return
@@ -318,7 +322,8 @@ class StrategyMixin:
         dn_dir_ok = (tgt > 0 and bp < tgt)
 
         candidates: list[tuple[str, float, float, str]] = []
-        if up_dir_ok and self._intra_side_spread_ok("UP", STRAT_MAX_INTRA_SPREAD) \
+        if up_dir_ok and self._post_sl_cooldown_ok("UP", STRAT_POST_SL_COOLDOWN_SEC) \
+                     and self._intra_side_spread_ok("UP", STRAT_MAX_INTRA_SPREAD) \
                      and should_enter(
             fair=fair_up, ask=up_ask, depth_usd=up_depth, T=T,
             has_this_side=self.state.auto.holding_up is not None,
@@ -327,7 +332,8 @@ class StrategyMixin:
         ):
             candidates.append(("UP", fair_up - up_ask, up_ask, m.up_token))
 
-        if dn_dir_ok and self._intra_side_spread_ok("DOWN", STRAT_MAX_INTRA_SPREAD) \
+        if dn_dir_ok and self._post_sl_cooldown_ok("DOWN", STRAT_POST_SL_COOLDOWN_SEC) \
+                     and self._intra_side_spread_ok("DOWN", STRAT_MAX_INTRA_SPREAD) \
                      and should_enter(
             fair=fair_dn, ask=dn_ask, depth_usd=dn_depth, T=T,
             has_this_side=self.state.auto.holding_down is not None,
@@ -467,6 +473,11 @@ class StrategyMixin:
                 self._breaker.on_close(pnl_usd)
                 self.state.auto.realized_pnl_today = self._daily_pnl.realized
                 self.state.auto.daily_killed       = self._daily_pnl.killed()
+
+                # Record SL timestamp so the cooldown gate can block
+                # next-tick re-entry on the same side.
+                if reason == "SL":
+                    self.state.auto.last_sl_ts[direction] = time.time()
 
                 if direction == "UP":
                     self.state.auto.holding_up = None
