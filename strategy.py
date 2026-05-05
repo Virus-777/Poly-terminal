@@ -26,6 +26,7 @@ from config import (
     STRAT_DEEP_ITM_THRESHOLD,
     STRAT_MIN_EDGE,
     STRAT_MAX_ENTRY_PRICE,
+    STRAT_MAX_INTRA_SPREAD,
     STRAT_MIN_BOOK_DEPTH,
     STRAT_SIGMA_CEIL,
     STRAT_SIGMA_FALLBACK,
@@ -285,6 +286,8 @@ class StrategyMixin:
                 return
             if depth < STRAT_MIN_BOOK_DEPTH:
                 return
+            if not self._intra_side_spread_ok(spike_side, STRAT_MAX_INTRA_SPREAD):
+                return
             token_id = m.up_token if spike_side == "UP" else m.down_token
             label = f"SPIKE{change_2s:+.1f} x ${STRAT_SIZE_T4_USD:.2f}"
             await self._place_buy(
@@ -315,7 +318,8 @@ class StrategyMixin:
         dn_dir_ok = (tgt > 0 and bp < tgt)
 
         candidates: list[tuple[str, float, float, str]] = []
-        if up_dir_ok and should_enter(
+        if up_dir_ok and self._intra_side_spread_ok("UP", STRAT_MAX_INTRA_SPREAD) \
+                     and should_enter(
             fair=fair_up, ask=up_ask, depth_usd=up_depth, T=T,
             has_this_side=self.state.auto.holding_up is not None,
             has_other_side=self.state.auto.holding_down is not None,
@@ -323,7 +327,8 @@ class StrategyMixin:
         ):
             candidates.append(("UP", fair_up - up_ask, up_ask, m.up_token))
 
-        if dn_dir_ok and should_enter(
+        if dn_dir_ok and self._intra_side_spread_ok("DOWN", STRAT_MAX_INTRA_SPREAD) \
+                     and should_enter(
             fair=fair_dn, ask=dn_ask, depth_usd=dn_depth, T=T,
             has_this_side=self.state.auto.holding_down is not None,
             has_other_side=self.state.auto.holding_up is not None,
