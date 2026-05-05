@@ -191,6 +191,19 @@ class BotEngine(StrategyMixin):
         book = self.state.up_bids if side == "UP" else self.state.down_bids
         return max(book.keys()) if book else 0.0
 
+    def _intra_side_spread_ok(self, side: str, max_spread: float) -> bool:
+        """True iff (top_ask − top_bid) on `side` is ≤ `max_spread`.
+
+        Returns False when either side of the book is empty (defensive — we
+        can't compute the spread, so treat as untradeable). 1e-9 tolerance
+        absorbs IEEE-754 float drift on cent-precision prices.
+        """
+        ask, _ = self._top_ask_with_depth(side)
+        bid    = self._top_bid(side)
+        if ask <= 0.0 or bid <= 0.0:
+            return False
+        return (ask - bid) <= max_spread + 1e-9
+
     def _iter_holdings_with_bids(self):
         if self.state.auto.holding_up is not None:
             yield (self.state.auto.holding_up, self._top_bid("UP"))
