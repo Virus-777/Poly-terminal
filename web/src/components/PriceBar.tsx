@@ -23,7 +23,6 @@ function Clock() {
 
 export default function PriceBar() {
   const btc              = useStore(s => s.btc);
-  const target           = useStore(s => s.target);
   const balance          = useStore(s => s.balance);
   const portfolioVal     = useStore(s => s.portfolioVal);
   const conn             = useStore(s => s.conn);
@@ -64,13 +63,6 @@ export default function PriceBar() {
         <span className={`tabular-nums ${change.sign === 'up' ? 'text-green-500' : 'text-red-500'}`}>
           {change.sign === 'up' ? '▲' : '▼'} {change.text}
         </span>
-      )}
-
-      {target > 0 && (
-        <>
-          <span className="text-text-dim ml-2">Target</span>
-          <span className="text-orange tabular-nums">{fmtUSD(target)}</span>
-        </>
       )}
 
       {paperMode ? (

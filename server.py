@@ -1,8 +1,6 @@
 """FastAPI server: hosts the BotEngine, exposes /ws and /api/*, serves web/."""
 from __future__ import annotations
 
-import asyncio
-import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect

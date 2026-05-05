@@ -30,7 +30,6 @@ function formatET(time: Time): string {
 function PriceChartHeader() {
   const target = useStore(s => s.target);
   const btc    = useStore(s => s.btc);
-  const change = fmtChange(btc.price - btc.prev);
   const vsTarget =
     btc.price > 0 && target > 0 ? fmtChange(btc.price - target) : null;
   return (
@@ -42,11 +41,6 @@ function PriceChartHeader() {
       {vsTarget && (
         <span className={`text-sm tabular-nums ${vsTarget.sign === 'up' ? 'text-green-500' : 'text-red-500'}`}>
           Δ {vsTarget.text}
-        </span>
-      )}
-      {btc.price > 0 && (
-        <span className={`text-sm tabular-nums ${change.sign === 'up' ? 'text-green-500' : 'text-red-500'}`}>
-          {change.sign === 'up' ? '▲' : '▼'} {change.text}
         </span>
       )}
     </div>

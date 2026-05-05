@@ -353,7 +353,7 @@ class StrategyMixin:
         T = int(m.end_ts - time.time()) if m else 0
         bp  = self.state.btc_price
         tgt = self.state.target_price
-        if tgt and bp:
+        if tgt and bp:                          # TODO: Check
             if direction == "UP" and bp <= tgt:
                 self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
                 self.state.auto.busy = False
@@ -529,10 +529,10 @@ class StrategyMixin:
         self, token_id: str, direction: str, order_type: str,
         price: Optional[float], size: float, side: str,
     ) -> tuple[bool, Optional[str], float]:
+        side_label = "BUY" if side == _BUY else "SELL"
         # ── Paper mode: book-walk simulation with optional latency reject ──
         from config import STRAT_PAPER_MODE, STRAT_PAPER_REJECT_PROB
         if STRAT_PAPER_MODE:
-            side_label = "BUY" if side == _BUY else "SELL"
             sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
 
             if self._paper_rng() < STRAT_PAPER_REJECT_PROB:
@@ -554,7 +554,6 @@ class StrategyMixin:
             self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  avg_fill={avg_price:.4f}")
             return True, None, avg_price
 
-        side_label = "BUY" if side == _BUY else "SELL"
         work_size  = size
         for attempt in range(2):
             try:
