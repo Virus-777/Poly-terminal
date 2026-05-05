@@ -94,7 +94,7 @@ class EngineState:
 
 
 # ── Log helpers ───────────────────────────────────────────────────────────────
-_MARKUP_RE = re.compile(r"\[/?[^\[\]]*\]")
+_MARKUP_RE = re.compile(r"\[/?[\w\s]+\]")
 _KNOWN_SOURCES = {
     "pyth", "poly", "auto", "clob", "market", "chainlink",
     "preflight", "approve", "engine",
@@ -229,7 +229,7 @@ class BotEngine(StrategyMixin):
                         # aiter_lines() blocks forever and the worker never
                         # reconnects. Pyth Hermes ticks every ~400ms when
                         # healthy, so 30s is ~75x normal cadence.
-                        timeout=httpx.Timeout(connect=8, read=30, write=8, pool=8),
+                        timeout=httpx.Timeout(connect=8, read=10, write=8, pool=8),
                     ) as resp:
                         self._set_pyth_connected(True)
                         self.log("pyth", "Connected")
