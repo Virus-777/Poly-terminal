@@ -47,6 +47,17 @@ STRAT_PAPER_REJECT_PROB = float(os.getenv("STRAT_PAPER_REJECT_PROB", "0.01"))
 # reaction with more false positives.
 STRAT_SPIKE_THRESHOLD = float(os.getenv("STRAT_SPIKE_THRESHOLD", "10.0"))
 
+# Reject entries when (top_ask − top_bid) on the candidate side exceeds
+# this threshold (USD). Wide intra-side spreads usually signal a fast-
+# moving or briefly illiquid book, where the bid is likely to retreat
+# further before any sell can land.
+STRAT_MAX_INTRA_SPREAD = float(os.getenv("STRAT_MAX_INTRA_SPREAD", "0.05"))
+
+# After a stop-loss exit, block new entries on the SAME side for this
+# many seconds. Prevents the "SL → next-tick re-entry on the same false
+# signal" pattern. 0.0 disables cooldown entirely.
+STRAT_POST_SL_COOLDOWN_SEC = float(os.getenv("STRAT_POST_SL_COOLDOWN_SEC", "10"))
+
 STRAT_CONSEC_LOSS_LIMIT  = int(  os.getenv("STRAT_CONSEC_LOSS_LIMIT",  "5"))
 STRAT_BREAKER_PAUSE_SEC  = float(os.getenv("STRAT_BREAKER_PAUSE_SEC",  "60"))
 STRAT_SIGMA_LOOKBACK_SEC = float(os.getenv("STRAT_SIGMA_LOOKBACK_SEC", "60"))
