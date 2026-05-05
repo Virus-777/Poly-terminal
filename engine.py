@@ -60,6 +60,9 @@ class AutoState:
     sigma_per_sec:      float = 0.0
     last_fair_up:       float = 0.0
     last_fair_dn:       float = 0.0
+    # Maps "UP"/"DOWN" → time.time() of the most recent SL exit on that
+    # side. Used by _post_sl_cooldown_ok; written by _place_sell on SL.
+    last_sl_ts:     dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -203,6 +206,17 @@ class BotEngine(StrategyMixin):
         if ask <= 0.0 or bid <= 0.0:
             return False
         return (ask - bid) <= max_spread + 1e-9
+
+    def _post_sl_cooldown_ok(self, side: str, cooldown_sec: float) -> bool:
+        """True iff the most recent SL on `side` is older than `cooldown_sec`.
+
+        Returns True when no SL on this side has ever fired. cooldown_sec=0
+        disables the gate entirely.
+        """
+        if cooldown_sec <= 0.0:
+            return True
+        last = self.state.auto.last_sl_ts.get(side, 0.0)
+        return (time.time() - last) >= cooldown_sec
 
     def _iter_holdings_with_bids(self):
         if self.state.auto.holding_up is not None:
