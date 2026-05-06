@@ -61,6 +61,10 @@ class ManualSellBody(BaseModel):
 
 
 def _require_clob() -> None:
+    # Paper mode simulates fills in-process — no CLOB authentication needed.
+    from config import STRAT_PAPER_MODE
+    if STRAT_PAPER_MODE:
+        return
     if engine._clob is None:
         raise HTTPException(status_code=503, detail="CLOB not authenticated")
 

@@ -20,6 +20,7 @@ export default function PositionsTable() {
   const auto      = useStore(s => s.auto);
   const orderbook = useStore(s => s.orderbook);
   const conn      = useStore(s => s.conn);
+  const paperMode = useStore(s => s.paperMode);
 
   const [busy, setBusy] = useState<'UP' | 'DOWN' | null>(null);
 
@@ -110,11 +111,11 @@ export default function PositionsTable() {
                   <td className="pr-2">
                     {r.source === 'bot' && r.holding && (
                       <button
-                        className="px-2 py-0.5 rounded border border-border hover:bg-bg-elev disabled:opacity-40"
-                        disabled={!conn.clob || auto.busy || busy === r.holding.direction}
+                        className="px-2 py-0.5 rounded border border-red-600 text-red-500 font-bold hover:bg-red-900/30 disabled:opacity-40 disabled:cursor-not-allowed"
+                        disabled={(!paperMode && !conn.clob) || auto.busy || busy === r.holding.direction}
                         onClick={() => sellNow(r.holding!)}
                       >
-                        Sell now
+                        {busy === r.holding.direction ? 'Selling…' : 'Sell now'}
                       </button>
                     )}
                   </td>
