@@ -32,7 +32,7 @@ The frontend (under `web/`) is **not** modified. Strategy-telemetry widgets driv
 - `tests/test_strategy_spike.py`
 - `tests/test_post_sl_cooldown.py`
 - `tests/test_intra_spread.py`
-- `tests/test_engine_helpers.py` (covers `_top_ask_with_depth`, `_intra_side_spread_ok`, `_book_sane` — all strategy helpers)
+- (no full deletions in tests/test_engine_helpers.py — see "Tests / Edited" below)
 
 ### Specs/plans (9)
 - `strategy.md` (root)
@@ -164,6 +164,7 @@ If a deployed `.env` still carries these vars, no error — they're simply unuse
 
 ### Edited
 - `tests/test_engine_state.py` — drop the `assert a.signal_pending is False` line (field removed). Other assertions unchanged.
+- `tests/test_engine_helpers.py` — keep the two `_cap_sell_shares` tests (manual sell path). Delete the rest: 6 `_preflight_ok` tests + 2 `_top_ask_with_depth` tests + 3 `_iter_holdings_with_bids` tests + 4 `_book_sane` tests + the `_make_engine_with_market` helper's `eng.state.auto.enabled = True` line is no longer load-bearing for the surviving tests but harmless. Drop the `from config import STRAT_AUTO_SIZE_BASE` reference inside the deleted `test_preflight_blocks_when_balance_below_size` test (deleted with the test).
 - `tests/test_market_rotation.py` — keep `test_market_rotation_clears_state` (asserts books/target/holdings reset). Delete the other 10 tests (all assert synthetic-PnL settlement: `test_market_rotation_settles_held_up_winner`, `_tie_settles_up_as_winner`, `_settles_held_up_loser`, `_settles_held_down_winner`, `_settles_held_down_loser`, `_no_target_price_skips_settlement`, `_settles_both_sides_held`, `_settled_holding_calls_log_trade`, `_settled_loser_calls_log_trade`).
 - `tests/test_server_rest.py` — manual buy/sell tests stay. Auto toggle/config tests get rewritten to assert flag-flipper semantics: a toggle flips `auto.enabled` and broadcasts `auto_state`; a config call sets `auto.size` / `auto.order_type` and broadcasts. No strategy effect to verify.
 
