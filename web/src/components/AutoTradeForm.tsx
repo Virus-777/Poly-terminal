@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { api } from '../api';
 import { fmtDuration, fmtCents } from '../format';
@@ -8,23 +7,7 @@ export default function AutoTradeForm() {
   const market    = useStore(s => s.market);
   const conn      = useStore(s => s.conn);
 
-  const [sizeStr, setSizeStr] = useState(() => auto.size.toString());
-
-  useEffect(() => {
-    setSizeStr(auto.size.toString());
-  }, [auto.size]);
-
   const remaining = market ? Math.max(0, market.endTs - Date.now() / 1000) : 0;
-
-  async function commitSize() {
-    const v = Number(sizeStr);
-    if (!Number.isFinite(v) || v <= 0 || v === auto.size) return;
-    try {
-      await api.setAutoConfig({ size: v, order_type: auto.orderType });
-    } catch (e) {
-      console.warn('setAutoConfig', e);
-    }
-  }
 
   async function changeOrderType(t: 'FOK' | 'GTC') {
     if (t === auto.orderType) return;
@@ -59,17 +42,6 @@ export default function AutoTradeForm() {
   return (
     <div className="space-y-2 text-xs">
       <div className="font-bold uppercase tracking-wide text-text-dim">Auto Trade</div>
-      <div className="flex items-center gap-2">
-        <label className="text-text-dim">Size $</label>
-        <input
-          type="number" min="0" step="0.5"
-          className="bg-bg border border-border rounded px-2 py-1 w-20 tabular-nums"
-          value={sizeStr}
-          onChange={e => setSizeStr(e.target.value)}
-          onBlur={commitSize}
-          onKeyDown={e => { if (e.key === 'Enter') commitSize(); }}
-        />
-      </div>
       <div className="flex items-center gap-2">
         <label className="text-text-dim">Type</label>
         <select
