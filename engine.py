@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import random
 import re
 import socket
 import time
@@ -32,7 +34,6 @@ from config import (
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
-from strategy import StrategyMixin
 
 
 @dataclass
@@ -50,19 +51,9 @@ class AutoState:
     size:           float = AUTO_SIZE_DEFAULT
     order_type:     str   = "FOK"
     busy:           bool  = False
-    signal_pending: bool  = False
     buy_count:      int   = 0
     holding_up:     Optional[Holding] = None
     holding_down:   Optional[Holding] = None
-    # ── Strategy v2 telemetry ────────────────────────────────────────────
-    realized_pnl_today: float = 0.0
-    daily_killed:       bool  = False
-    sigma_per_sec:      float = 0.0
-    last_fair_up:       float = 0.0
-    last_fair_dn:       float = 0.0
-    # Maps "UP"/"DOWN" → time.time() of the most recent SL exit on that
-    # side. Used by _post_sl_cooldown_ok; written by _place_sell on SL.
-    last_sl_ts:     dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -139,7 +130,7 @@ def _infer_level_and_source(raw_msg: str) -> tuple[Optional[str], str]:
 
 
 # ── Engine ────────────────────────────────────────────────────────────────────
-class BotEngine(StrategyMixin):
+class BotEngine:
     """Headless trading core. No HTTP/WebSocket awareness."""
 
     LOG_BUFFER_SIZE = 500
@@ -157,90 +148,401 @@ class BotEngine(StrategyMixin):
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
 
-        # ── Strategy v2 risk state ──────────────────────────────────────
+    # ── Trade event emission ─────────────────────────────────────────────────
+    def _emit_trade(
+        self, *, action: str, direction: str, reason: str,
+        price: float, size: float, status: str, error: Optional[str] = None,
+    ) -> None:
+        self.broadcast({
+            "type": "trade",
+            "ts":   time.time(),
+            "data": {
+                "action":    action,
+                "direction": direction,
+                "reason":    reason,
+                "price":     price,
+                "size":      size,
+                "status":    status,
+                "error":     error,
+            },
+        })
+
+    # ── Paper-mode book-walking fill simulator ───────────────────────────────
+    _paper_rng = staticmethod(random.random)
+
+    def _simulate_paper_fill(
+        self, *, side: str, direction: str,
+        requested_usd: Optional[float], requested_shares: Optional[float],
+    ) -> tuple[bool, Optional[str], float]:
+        """Walk the visible book to estimate a realistic FOK fill.
+
+        Returns (ok, err, avg_fill_price). avg_fill_price is 0.0 on failure.
+
+        BUY: walks ask book ascending; consume until consumed_usd >= requested_usd.
+        SELL: walks bid book descending; consume until consumed_shares >= requested_shares.
+
+        Failure modes (all return ok=False):
+          - "no_liq"           — book is empty
+          - "insufficient_liq" — cumulative liquidity at any price < requested
+        """
+        from config import _BUY, _SELL
+        if side == _BUY:
+            book = self.state.up_asks if direction == "UP" else self.state.down_asks
+            levels = sorted(book.items(), key=lambda kv: kv[0])             # asks ascending
+            if not levels:
+                return False, "no_liq", 0.0
+            if requested_usd is None:
+                raise ValueError("BUY requires requested_usd")
+            target_usd = float(requested_usd)
+            consumed_usd, consumed_shares = 0.0, 0.0
+            for price, shares_at_level in levels:
+                level_usd = price * shares_at_level
+                remaining_usd = target_usd - consumed_usd
+                if remaining_usd <= level_usd:
+                    take_shares = remaining_usd / price
+                    consumed_shares += take_shares
+                    consumed_usd += take_shares * price
+                    break
+                consumed_usd += level_usd
+                consumed_shares += shares_at_level
+            else:
+                return False, "insufficient_liq", 0.0
+            avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+            return True, None, avg_price
+
+        # SELL
+        book = self.state.up_bids if direction == "UP" else self.state.down_bids
+        levels = sorted(book.items(), key=lambda kv: kv[0], reverse=True)   # bids descending
+        if not levels:
+            return False, "no_liq", 0.0
+        if requested_shares is None:
+            raise ValueError("SELL requires requested_shares")
+        target_shares = float(requested_shares)
+        consumed_usd, consumed_shares = 0.0, 0.0
+        for price, shares_at_level in levels:
+            remaining_shares = target_shares - consumed_shares
+            if remaining_shares <= shares_at_level:
+                consumed_shares += remaining_shares
+                consumed_usd += remaining_shares * price
+                break
+            consumed_shares += shares_at_level
+            consumed_usd += shares_at_level * price
+        else:
+            return False, "insufficient_liq", 0.0
+        avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+        return True, None, avg_price
+
+    # ── Auto-trade flag flippers (no strategy attached) ──────────────────────
+    def toggle_auto(self) -> dict:
+        self.state.auto.enabled = not self.state.auto.enabled
+        if self.state.auto.enabled:
+            self.log("auto", "Auto-trade ENABLED (no strategy attached)")
+        else:
+            self.log("auto", "Auto-trade DISABLED")
+        return self._broadcast_auto_state()
+
+    def set_auto_config(self, *, size: Optional[float], order_type: Optional[str]) -> dict:
+        if size is not None and size > 0:
+            self.state.auto.size = float(size)
+        if order_type in ("FOK", "GTC"):
+            self.state.auto.order_type = order_type
+        return self._broadcast_auto_state()
+
+    def _auto_stop(self, reason: str) -> None:
+        self.state.auto.enabled = False
+        self.state.auto.busy    = False
+        self._broadcast_auto_state()
+        self.log("auto", f"⛔ AUTO STOPPED  {reason}", level="error")
+
+    def _broadcast_auto_state(self) -> dict:
+        from dataclasses import asdict
+        d = asdict(self.state.auto)
+        self.broadcast({
+            "type": "auto_state",
+            "ts":   time.time(),
+            "data": d,
+        })
+        return d
+
+    # ── Place buy ────────────────────────────────────────────────────────────
+    async def _place_buy(
+        self, direction: str, token_id: str, token_price: float,
+        size: float, order_type: str, label: str,
+    ) -> None:
+        self.state.auto.busy = True
+        m = self.state.market
+        T = int(m.end_ts - time.time()) if m else 0
+        bp  = self.state.btc_price
+        tgt = self.state.target_price
+        if tgt and bp:
+            if direction == "UP" and bp <= tgt:
+                self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
+                self.state.auto.busy = False
+                return
+            if direction == "DOWN" and bp >= tgt:
+                self.log("auto", f"▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f} [{label}]")
+                self.state.auto.busy = False
+                return
+
+        ask_book = self.state.up_asks if direction == "UP" else self.state.down_asks
+        available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
+        actual_size = min(size, available_usdc)
+
+        if actual_size < 1.0:
+            self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
+            self.state.auto.busy = False
+            return
+
+        self.log(
+            "auto",
+            f"▶ BUY {direction} [{label}] @ {token_price:.3f} size=${actual_size:.2f} T={T}s"
+            + (f" (capped from ${size:.2f}, liq=${available_usdc:.2f})" if actual_size < size else "")
+        )
+        self._emit_trade(
+            action="buy", direction=direction, reason=label,
+            price=token_price, size=actual_size, status="submitted",
+        )
+        from config import _BUY
+        price_arg: Optional[float] = None
+        if order_type == "GTC":
+            price_arg = min(ask_book.keys()) if ask_book else token_price
+        self.log_trade(
+            f"→ BUY {direction}  @ {token_price:.3f}  size=${actual_size:.2f}  "
+            f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
+        )
+        try:
+            ok, err, fill_price = await asyncio.to_thread(
+                self._submit_order, token_id, direction, order_type, price_arg, actual_size, _BUY,
+            )
+            effective_price = fill_price if fill_price > 0 else token_price
+            if ok:
+                shares = round(actual_size / effective_price, 6) if effective_price else 0.0
+                ts_now = datetime.now().strftime("%m-%d %H:%M")
+                holding = Holding(
+                    direction=direction, token=token_id,
+                    entry_price=effective_price, shares=shares, ts=ts_now,
+                )
+                if direction == "UP":
+                    self.state.auto.holding_up = holding
+                else:
+                    self.state.auto.holding_down = holding
+                self.state.auto.buy_count += 1
+                self._broadcast_auto_state()
+                self._emit_trade(
+                    action="buy", direction=direction, reason=label,
+                    price=effective_price, size=actual_size, status="confirmed",
+                )
+            else:
+                self._emit_trade(
+                    action="buy", direction=direction, reason=label,
+                    price=token_price, size=actual_size, status="failed", error=err,
+                )
+        finally:
+            self.state.auto.busy = False
+
+    # ── Place sell ───────────────────────────────────────────────────────────
+    async def _place_sell(
+        self, direction: str, token_id: str, token_price: float,
+        size: float, order_type: str, reason: str = "",
+    ) -> None:
+        self.state.auto.busy = True
+        size = self._cap_sell_shares(token_id, size)
+        m = self.state.market
+        T = int(m.end_ts - time.time()) if m else 0
+        holding = (self.state.auto.holding_up if direction == "UP"
+                   else self.state.auto.holding_down)
+        entry = holding.entry_price if holding else 0.0
+        pnl = (token_price - entry) * size
+        self.log(
+            "auto",
+            f"◀ SELL {direction}" + (f" [{reason}]" if reason else "")
+            + f"  entry={entry:.3f} → sell={token_price:.3f}"
+            f"  PnL≈${pnl:+.2f}  T={T}s"
+        )
+        self._emit_trade(
+            action="sell", direction=direction, reason=reason,
+            price=token_price, size=size, status="submitted",
+        )
+        from config import _SELL
+        price_arg: Optional[float] = None
+        if order_type == "GTC":
+            book = self.state.up_bids if direction == "UP" else self.state.down_bids
+            price_arg = max(book.keys()) if book else token_price
+        self.log_trade(
+            f"→ SELL {direction}  entry={entry:.3f}  sell={token_price:.3f}  "
+            f"PnL≈${pnl:+.2f}  T={T}s"
+        )
+        try:
+            ok, err, fill_price = await asyncio.to_thread(
+                self._submit_order, token_id, direction, order_type, price_arg, size, _SELL,
+            )
+            effective_price = fill_price if fill_price > 0 else token_price
+            if ok:
+                if direction == "UP":
+                    self.state.auto.holding_up = None
+                else:
+                    self.state.auto.holding_down = None
+                if not self.state.auto.holding_up and not self.state.auto.holding_down:
+                    self.state.auto.buy_count = 0
+                self._broadcast_auto_state()
+                self._emit_trade(
+                    action="sell", direction=direction, reason=reason,
+                    price=effective_price, size=size, status="confirmed",
+                )
+            else:
+                self._emit_trade(
+                    action="sell", direction=direction, reason=reason,
+                    price=token_price, size=size, status="failed", error=err,
+                )
+        finally:
+            self.state.auto.busy = False
+
+    # ── Conditional balance helpers ──────────────────────────────────────────
+    def _conditional_balance_shares(self, token_id: str) -> Optional[float]:
+        from config import AssetType, BalanceAllowanceParams, CLOB_OK, OUTCOME_TOKEN_DECIMALS
+        if not self._clob or not CLOB_OK or AssetType is None or BalanceAllowanceParams is None:
+            return None
+        try:
+            r = self._clob.get_balance_allowance(BalanceAllowanceParams(
+                asset_type=AssetType.CONDITIONAL,
+                token_id=token_id,
+            ))
+            if not isinstance(r, dict):
+                return None
+            raw = r.get("balance")
+            if raw is None:
+                return None
+            units = int(float(str(raw)))
+            return units / (10**OUTCOME_TOKEN_DECIMALS)
+        except Exception:
+            return None
+
+    def _cap_sell_shares(self, token_id: str, tracked_shares: float) -> float:
+        from config import STRAT_PAPER_MODE
+        tracked_shares = max(0.0, float(tracked_shares))
+        if STRAT_PAPER_MODE:
+            # Paper holdings have no on-chain reality, so the live-mode
+            # safety margin (a 0.99/0.998 haircut against floating-point
+            # drift) would just leak 1% of P&L per round-trip. Return the
+            # full tracked share count (floored to 6 decimal precision to
+            # match Polymarket's outcome-token granularity).
+            return math.floor(tracked_shares * 1_000_000) / 1_000_000
+        on_chain = self._conditional_balance_shares(token_id)
+        if on_chain is not None and on_chain > 0:
+            cap = min(tracked_shares, on_chain * 0.998)
+        else:
+            cap = tracked_shares * 0.99
+        cap = math.floor(max(0.0, cap) * 1_000_000) / 1_000_000
+        return cap
+
+    @staticmethod
+    def _parse_raw_balance_from_clob_error(err: str) -> Optional[int]:
+        m = re.search(r"balance:\s*(\d+)", err, re.I)
+        return int(m.group(1)) if m else None
+
+    # ── Order submission (sync, runs in thread) — returns (ok, err_msg, fill_price) ──────
+    def _submit_order(
+        self, token_id: str, direction: str, order_type: str,
+        price: Optional[float], size: float, side: str,
+    ) -> tuple[bool, Optional[str], float]:
         from config import (
-            STRAT_DAILY_KILL_USD,
-            STRAT_CONSEC_LOSS_LIMIT,
-            STRAT_BREAKER_PAUSE_SEC,
+            _BUY, _SELL,
+            MarketOrderArgs, OrderArgs, OrderType, OUTCOME_TOKEN_DECIMALS,
+            STRAT_PAPER_MODE, STRAT_PAPER_REJECT_PROB,
         )
-        from strategy_risk import DailyPnL, CircuitBreaker
-        self._daily_pnl = DailyPnL(kill_threshold=STRAT_DAILY_KILL_USD)
-        self._breaker   = CircuitBreaker(
-            loss_limit=STRAT_CONSEC_LOSS_LIMIT,
-            pause_secs=STRAT_BREAKER_PAUSE_SEC,
-        )
+        side_label = "BUY" if side == _BUY else "SELL"
+        # ── Paper mode: book-walk simulation with optional latency reject ──
+        if STRAT_PAPER_MODE:
+            sz_log = f"${size:.2f}" if side == _BUY else f"{size:.6f} sh"
 
-    # ── Strategy v2 helper methods ──────────────────────────────────────
-    def _preflight_ok(self) -> bool:
-        from config import STRAT_AUTO_SIZE_BASE, STRAT_PAPER_MODE
-        if self._clob is None:                  return False
-        if self.state.market is None:           return False
-        if self.state.target_price <= 0:        return False
-        # Paper mode: skip the real-balance gate so the strategy can run
-        # end-to-end against synthetic fills without funded USDC.
-        if not STRAT_PAPER_MODE and self.state.balance < STRAT_AUTO_SIZE_BASE:
-            return False
-        return True
+            if self._paper_rng() < STRAT_PAPER_REJECT_PROB:
+                self.log("auto", f"📝 PAPER {side_label} {direction} REJECTED — paper_latency_reject")
+                self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  FAILED (paper_latency_reject)")
+                return False, "paper_latency_reject", 0.0
 
-    def _top_ask_with_depth(self, side: str) -> tuple[float, float]:
-        book = self.state.up_asks if side == "UP" else self.state.down_asks
-        if not book:
-            return (0.0, 0.0)
-        price = min(book.keys())
-        size  = book[price]
-        return (price, price * size)
+            ok, err, avg_price = self._simulate_paper_fill(
+                side=side, direction=direction,
+                requested_usd=(size if side == _BUY else None),
+                requested_shares=(size if side == _SELL else None),
+            )
+            if not ok:
+                self.log("auto", f"📝 PAPER {side_label} {direction} FAILED — {err}")
+                self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  FAILED ({err})")
+                return False, err, 0.0
 
-    def _top_bid(self, side: str) -> float:
-        book = self.state.up_bids if side == "UP" else self.state.down_bids
-        return max(book.keys()) if book else 0.0
+            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} avg_fill={avg_price:.4f}")
+            self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  avg_fill={avg_price:.4f}")
+            return True, None, avg_price
 
-    def _intra_side_spread_ok(self, side: str, max_spread: float) -> bool:
-        """True iff (top_ask − top_bid) on `side` is ≤ `max_spread`.
+        work_size  = size
+        for attempt in range(2):
+            try:
+                amt = self._cap_sell_shares(token_id, work_size) if side == _SELL else work_size
+                if side == _SELL and amt <= 0:
+                    self.log("auto", f"✗ SELL {direction} FAILED: no spendable shares", level="error")
+                    return False, "no spendable shares", 0.0
 
-        Returns False when either side of the book is empty (defensive — we
-        can't compute the spread, so treat as untradeable). 1e-9 tolerance
-        absorbs IEEE-754 float drift on cent-precision prices.
-        """
-        ask, _ = self._top_ask_with_depth(side)
-        bid    = self._top_bid(side)
-        if ask <= 0.0 or bid <= 0.0:
-            return False
-        return (ask - bid) <= max_spread + 1e-9
+                if order_type == "FOK":
+                    order = self._clob.create_market_order(MarketOrderArgs(
+                        token_id=token_id, amount=amt, side=side,
+                    ))
+                    resp = self._clob.post_order(order, OrderType.FOK)
+                else:
+                    order = self._clob.create_order(OrderArgs(
+                        token_id=token_id, price=price, size=amt, side=side,
+                    ))
+                    resp = self._clob.post_order(order, OrderType.GTC)
 
-    def _post_sl_cooldown_ok(self, side: str, cooldown_sec: float) -> bool:
-        """True iff the most recent SL on `side` is older than `cooldown_sec`.
+                oid    = (resp.get("orderID", "") or "")[:16] if isinstance(resp, dict) else ""
+                status = resp.get("status", "")               if isinstance(resp, dict) else str(resp)
+                filled = resp.get("size_matched", "")         if isinstance(resp, dict) else ""
+                msg = (
+                    f"✓ {side_label} {direction} CONFIRMED  id={oid}  status={status}"
+                    + (f"  filled={filled}" if filled else "")
+                )
+                self.log("auto", msg)
+                sz_log = f"${amt:.2f}" if side == _BUY else f"{amt:.6f} sh"
+                self.log_trade(
+                    f"✓ {side_label} {direction}  size={sz_log}  price={price}  "
+                    f"id={oid}  status={status}"
+                )
+                return True, None, 0.0
 
-        Returns True when no SL on this side has ever fired. cooldown_sec=0
-        disables the gate entirely.
-        """
-        if cooldown_sec <= 0.0:
-            return True
-        last = self.state.auto.last_sl_ts.get(side, 0.0)
-        return (time.time() - last) >= cooldown_sec
+            except Exception as e:
+                raw = e.args[0] if e.args else e
+                if hasattr(raw, "text"):
+                    err = raw.text or str(raw)
+                elif hasattr(raw, "content"):
+                    err = raw.content.decode(errors="replace")
+                else:
+                    err = (getattr(e, "error", None) or getattr(e, "message", None)
+                           or str(e) or repr(e))
+                err = str(err).strip()
+                self.log_trade(
+                    f"✗ {side_label} {direction}  attempt={attempt+1}  size={work_size:.6f}  error={err}"
+                )
 
-    def _iter_holdings_with_bids(self):
-        if self.state.auto.holding_up is not None:
-            yield (self.state.auto.holding_up, self._top_bid("UP"))
-        if self.state.auto.holding_down is not None:
-            yield (self.state.auto.holding_down, self._top_bid("DOWN"))
+                if side == _BUY and any(k in err.lower() for k in
+                                        ("insufficient", "not enough", "balance", "allowance")):
+                    self._auto_stop(f"Insufficient USDC – BUY {direction} ${work_size:.2f}: {err}")
+                    return False, err, 0.0
 
-    def _book_sane(self) -> bool:
-        from config import STRAT_BOOK_PAR_MIN, STRAT_BOOK_PAR_MAX
-        up_ask, _ = self._top_ask_with_depth("UP")
-        dn_ask, _ = self._top_ask_with_depth("DOWN")
-        if up_ask <= 0.0 or dn_ask <= 0.0:
-            return False
-        par = up_ask + dn_ask
-        if par < STRAT_BOOK_PAR_MIN or par > STRAT_BOOK_PAR_MAX:
-            return False
-        # Need >= 30s of spot history for vol estimator.
-        if len(self.state.spot_history) < 2:
-            return False
-        first_ts = self.state.spot_history[0][0]
-        last_ts  = self.state.spot_history[-1][0]
-        if (last_ts - first_ts) < 30.0:
-            return False
-        return True
+                if side == _SELL and attempt == 0:
+                    raw_bal = self._parse_raw_balance_from_clob_error(err)
+                    if raw_bal is not None and raw_bal > 0:
+                        work_size = (raw_bal / (10**OUTCOME_TOKEN_DECIMALS)) * 0.998
+                        work_size = math.floor(work_size * 1_000_000) / 1_000_000
+                        self.log("auto", "↻ Retrying SELL (size capped to CLOB-reported balance)")
+                        continue
+
+                if attempt == 0:
+                    self.log("auto", f"↻ Retrying {side_label} {direction}… {err[:160]}", level="warn")
+                    continue
+
+                self.log("auto", f"✗ {side_label} {direction} FAILED: {err}", level="error")
+                return False, err, 0.0
+
+        return False, "exhausted attempts", 0.0
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
@@ -305,16 +607,6 @@ class BotEngine(StrategyMixin):
             "data": {"price": price, "prev": prev},
         })
 
-        # 2-second momentum (legacy; passed through but unused by Strategy v2).
-        _p2s = next(
-            (p for t, p in reversed(self.state.spot_history)
-             if now - t >= 2.0),
-            None,
-        )
-        change_2s = (price - _p2s) if _p2s is not None else 0.0
-
-        self._on_price_tick(price, change_2s)
-
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
         last_slug = ""
@@ -345,79 +637,20 @@ class BotEngine(StrategyMixin):
 
     async def _on_market_rotation(self, market) -> None:
         async with self._lock:
-            # ── Settle any held positions BEFORE clearing them. ──────────
-            # When a position is held to resolution (deep-ITM hold), the
-            # window rotates and Polymarket settles the binary at $1 (win)
-            # or $0 (loss). We approximate the resolution using the last
-            # Pyth tick vs the window's openPrice (target_price). If
-            # target_price was never populated for this window we cannot
-            # settle reliably and skip the credit (defensive guard).
-            btc_price    = self.state.btc_price
-            target_price = self.state.target_price
-            holdings = []
-            if self.state.auto.holding_up is not None:
-                holdings.append(self.state.auto.holding_up)
-            if self.state.auto.holding_down is not None:
-                holdings.append(self.state.auto.holding_down)
-            for holding in holdings:
-                if target_price <= 0.0:
-                    self.log(
-                        "auto",
-                        f"⏰ {holding.direction} resolved but target_price=0 "
-                        f"— skipping P&L credit (entry={holding.entry_price:.3f}, "
-                        f"shares={holding.shares:.2f})",
-                        level="warn",
-                    )
-                    continue
-                # Polymarket resolves UP=YES on BTC_END >= BTC_START (ties go to UP).
-                if holding.direction == "UP":
-                    settle_value_per_share = 1.0 if btc_price >= target_price else 0.0
-                else:  # DOWN
-                    settle_value_per_share = 1.0 if btc_price < target_price else 0.0
-                pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares
-                self._daily_pnl.add(pnl_usd)
-                self._breaker.on_close(pnl_usd)
-                self.state.auto.realized_pnl_today = self._daily_pnl.realized
-                self.state.auto.daily_killed       = self._daily_pnl.killed()
-                outcome = "WIN" if settle_value_per_share > 0.0 else "LOSS"
-                self.log(
-                    "auto",
-                    f"⏰ {holding.direction} resolved {outcome} "
-                    f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
-                )
-                self.log_trade(
-                    f"⏰ {holding.direction} resolved {outcome}  "
-                    f"entry={holding.entry_price:.3f}  "
-                    f"settle={settle_value_per_share:.0f}  "
-                    f"pnl={pnl_usd:+.2f}"
-                )
-                self._emit_trade(
-                    action="sell",
-                    direction=holding.direction,
-                    reason="Resolution",
-                    price=settle_value_per_share,
-                    size=holding.shares,
-                    status="confirmed",
-                )
-
             self.state.up_bids.clear()
             self.state.up_asks.clear()
             self.state.down_bids.clear()
             self.state.down_asks.clear()
             self.state.target_price = 0.0
             self.state.target_ts    = market.end_ts - 300
-            # Reset auto-trade position state on rotation
+            # Reset manual-trade position state on rotation.
             self.state.auto.holding_up   = None
             self.state.auto.holding_down = None
             self.state.auto.buy_count    = 0
             # spot_history is intentionally NOT cleared so the chart line
             # carries continuously across the 5-minute market boundary.
-            # The 310-second retention in _worker_pyth keeps it bounded.
-        self.broadcast({
-            "type": "auto_state",
-            "ts":   time.time(),
-            "data": _auto_state_dict(self.state.auto),
-        })
+            # The 310-second retention in _on_pyth_tick keeps it bounded.
+        self._broadcast_auto_state()
 
     # ── Worker: Polymarket price-to-beat (openPrice) ─────────────────────────
     async def _worker_poly_price_to_beat(self) -> None:
@@ -895,25 +1128,6 @@ class BotEngine(StrategyMixin):
             },
         })
 
-    # ── Worker: auto-trade balance guard (1s tick) ───────────────────────────
-    async def _worker_auto_tick(self) -> None:
-        from config import STRAT_PAPER_MODE
-        while not self._stopped:
-            await asyncio.sleep(1)
-            if not self.state.auto.enabled:
-                continue
-            if not CLOB_OK:
-                self._auto_stop("py-clob-client not installed")
-                continue
-            if not self._clob:
-                self.log("auto", "CLOB not ready – check .env", level="warn")
-                continue
-            # Paper mode: no real USDC required.
-            if STRAT_PAPER_MODE:
-                continue
-            if self.state.balance >= 0 and self.state.balance < 1.0:
-                self._auto_stop(f"Insufficient balance: ${self.state.balance:.2f}")
-
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
@@ -926,7 +1140,6 @@ class BotEngine(StrategyMixin):
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
         self._tasks.append(asyncio.create_task(self._worker_positions_loop(),   name="positions-loop"))
         self._tasks.append(asyncio.create_task(self._worker_preflight(),        name="preflight"))
-        self._tasks.append(asyncio.create_task(self._worker_auto_tick(),        name="auto-tick"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:
@@ -1040,8 +1253,10 @@ class BotEngine(StrategyMixin):
         state = asdict(self.state)
         # asdict only walks fields, so it drops Position.pnl / pnl_pct (@property).
         state["positions"] = [self._position_to_dict(p) for p in self.state.positions]
-        # Strategy v2 paper-mode constants. The frontend computes
-        # paper_balance = paper_balance_init + auto.realized_pnl_today on the fly.
+        # Paper-mode metadata. STRAT_PAPER_MODE gates the frontend's paper-mode
+        # indicator; STRAT_PAPER_BALANCE_INIT was used by the old Strategy v2
+        # paper-balance widget alongside auto.realized_pnl_today, which no
+        # longer exists in AutoState — the widget renders blank.
         state["paper_mode"]         = STRAT_PAPER_MODE
         state["paper_balance_init"] = STRAT_PAPER_BALANCE_INIT
         return {
@@ -1052,8 +1267,3 @@ class BotEngine(StrategyMixin):
                 "logs":  list(self._log_buffer),
             },
         }
-
-
-def _auto_state_dict(a: AutoState) -> dict:
-    from dataclasses import asdict
-    return asdict(a)

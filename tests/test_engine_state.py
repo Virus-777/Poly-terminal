@@ -25,7 +25,6 @@ def test_auto_state_defaults():
     assert a.enabled is False
     assert a.order_type == "FOK"
     assert a.busy is False
-    assert a.signal_pending is False
     assert a.buy_count == 0
     assert a.holding_up is None
     assert a.holding_down is None
