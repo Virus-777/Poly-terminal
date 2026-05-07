@@ -27,7 +27,9 @@ from config import (
     FUNDER_ADDR,
     MOMENT_COOLDOWN_SEC,
     MOMENT_MAX_SHARE_PRICE,
+    MOMENT_MIN_SHARE_PRICE,
     MOMENT_THRESHOLD_USD,
+    MOMENT_TP_PER_SHARE,
     OpenOrderParams,
     POLY_WS_URL,
     POLYGON_RPCS,
@@ -62,6 +64,11 @@ class AutoState:
     buy_count:      int   = 0
     holding_up:     Optional[Holding] = None
     holding_down:   Optional[Holding] = None
+    # Cumulative realized P&L since process start. Updated in _place_sell on
+    # successful fills. Drives the paper-balance widget on the frontend
+    # (paper_balance_init + realized_pnl_today). Intentionally not reset at
+    # market-window rotation — it tracks session totals, not per-window.
+    realized_pnl_today: float = 0.0
 
 
 @dataclass
@@ -72,7 +79,10 @@ class EngineState:
     target_price:     float = 0.0
     chainlink_price:  float = 0.0
     chainlink_ts:     float = 0.0
-    spot_history:     list[tuple[float, float]] = field(default_factory=list)   # [(ts, price), ...]
+    # Deque so the per-tick retention trim is O(1) amortized (popleft) instead
+    # of an O(n) list-comprehension rebuild. The frontend wire shape is still
+    # a JSON array — see `snapshot()` for the deque→list coercion.
+    spot_history:     deque[tuple[float, float]] = field(default_factory=deque)   # [(ts, price), ...]
     # Last 10 BTC prices, newest at index 0, oldest at the last position.
     # Used for the momentum-vs-target signal check in _on_pyth_tick.
     btc_price_track:  list[float] = field(default_factory=list)
@@ -283,47 +293,44 @@ class BotEngine:
         size: float, order_type: str, label: str,
     ) -> None:
         self.state.auto.busy = True
-        m = self.state.market
-        T = int(m.end_ts - time.time()) if m else 0
-        bp  = self.state.btc_price
-        tgt = self.state.target_price
-        if tgt and bp:
-            if direction == "UP" and bp <= tgt:
-                self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
-                self.state.auto.busy = False
-                return
-            if direction == "DOWN" and bp >= tgt:
-                self.log("auto", f"▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f} [{label}]")
-                self.state.auto.busy = False
-                return
-
-        ask_book = self.state.up_asks if direction == "UP" else self.state.down_asks
-        available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
-        actual_size = min(size, available_usdc)
-
-        if actual_size < 1.0:
-            self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
-            self.state.auto.busy = False
-            return
-
-        self.log(
-            "auto",
-            f"▶ BUY {direction} [{label}] @ {token_price:.3f} size=${actual_size:.2f} T={T}s"
-            + (f" (capped from ${size:.2f}, liq=${available_usdc:.2f})" if actual_size < size else "")
-        )
-        self._emit_trade(
-            action="buy", direction=direction, reason=label,
-            price=token_price, size=actual_size, status="submitted",
-        )
-        from config import _BUY
-        price_arg: Optional[float] = None
-        if order_type == "GTC":
-            price_arg = min(ask_book.keys()) if ask_book else token_price
-        self.log_trade(
-            f"→ BUY {direction}  @ {token_price:.3f}  size=${actual_size:.2f}  "
-            f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
-        )
         try:
+            m = self.state.market
+            T = int(m.end_ts - time.time()) if m else 0
+            bp  = self.state.btc_price
+            tgt = self.state.target_price
+            if tgt and bp:
+                if direction == "UP" and bp <= tgt:
+                    self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
+                    return
+                if direction == "DOWN" and bp >= tgt:
+                    self.log("auto", f"▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f} [{label}]")
+                    return
+
+            ask_book = self.state.up_asks if direction == "UP" else self.state.down_asks
+            available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
+            actual_size = min(size, available_usdc)
+
+            if actual_size < 1.0:
+                self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
+                return
+
+            self.log(
+                "auto",
+                f"▶ BUY {direction} [{label}] @ {token_price:.3f} size=${actual_size:.2f} T={T}s"
+                + (f" (capped from ${size:.2f}, liq=${available_usdc:.2f})" if actual_size < size else "")
+            )
+            self._emit_trade(
+                action="buy", direction=direction, reason=label,
+                price=token_price, size=actual_size, status="submitted",
+            )
+            from config import _BUY
+            price_arg: Optional[float] = None
+            if order_type == "GTC":
+                price_arg = min(ask_book.keys()) if ask_book else token_price
+            self.log_trade(
+                f"→ BUY {direction}  @ {token_price:.3f}  size=${actual_size:.2f}  "
+                f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
+            )
             ok, err, fill_price = await asyncio.to_thread(
                 self._submit_order, token_id, direction, order_type, price_arg, actual_size, _BUY,
             )
@@ -340,7 +347,6 @@ class BotEngine:
                 else:
                     self.state.auto.holding_down = holding
                 self.state.auto.buy_count += 1
-                self._broadcast_auto_state()
                 self._emit_trade(
                     action="buy", direction=direction, reason=label,
                     price=effective_price, size=actual_size, status="confirmed",
@@ -351,7 +357,12 @@ class BotEngine:
                     price=token_price, size=actual_size, status="failed", error=err,
                 )
         finally:
+            # Always reset busy AND broadcast the final state — covers early
+            # returns (skipped paths), success, and failure. Broadcasting in
+            # the finally is what unsticks the frontend's `auto.busy` flag,
+            # which gates the manual buy/sell buttons.
             self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     # ── Place sell ───────────────────────────────────────────────────────────
     async def _place_sell(
@@ -391,13 +402,17 @@ class BotEngine:
             )
             effective_price = fill_price if fill_price > 0 else token_price
             if ok:
+                # Accrue realized P&L on this fill. Drives the paper-balance
+                # widget on the frontend (paper_balance_init + realized_pnl_today).
+                # In live mode it tracks session-cumulative realized P&L.
+                if entry > 0 and size > 0:
+                    self.state.auto.realized_pnl_today += (effective_price - entry) * size
                 if direction == "UP":
                     self.state.auto.holding_up = None
                 else:
                     self.state.auto.holding_down = None
                 if not self.state.auto.holding_up and not self.state.auto.holding_down:
                     self.state.auto.buy_count = 0
-                self._broadcast_auto_state()
                 self._emit_trade(
                     action="sell", direction=direction, reason=reason,
                     price=effective_price, size=size, status="confirmed",
@@ -408,7 +423,11 @@ class BotEngine:
                     price=token_price, size=size, status="failed", error=err,
                 )
         finally:
+            # Reset busy AND broadcast the final state. Same rationale as
+            # _place_buy: without the finally-broadcast, the frontend stays
+            # stuck on busy=True and disables the manual buttons forever.
             self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     # ── Conditional balance helpers ──────────────────────────────────────────
     def _conditional_balance_shares(self, token_id: str) -> Optional[float]:
@@ -661,9 +680,13 @@ class BotEngine:
         self.state.btc_price = price
 
         now = time.time()
-        self.state.spot_history.append((now, price))
+        sh = self.state.spot_history
+        sh.append((now, price))
         cutoff = now - 310
-        self.state.spot_history = [(t, p) for t, p in self.state.spot_history if t >= cutoff]
+        # Amortized O(1) trim: pop the oldest item while it's outside the
+        # 310s window. Replaces the prior O(n) list-comprehension rebuild.
+        while sh and sh[0][0] < cutoff:
+            sh.popleft()
 
         # Rolling last-10 price track (newest first, oldest last).
         track = self.state.btc_price_track
@@ -677,29 +700,83 @@ class BotEngine:
             "data": {"price": price, "prev": prev},
         })
 
-        # Momentum-vs-target signal: fire when the current price has run away
-        # from the last-10 average by ≥ $5 in the same direction as the side
-        # of the target line we're on.
+        # Momentum-vs-target signal + auto-trade. Fire when the current price
+        # has run away from the last-10 average by ≥ MOMENT_THRESHOLD_USD in
+        # the same direction as the side of the target line we're on.
+        #
+        # Order of checks per tick (each gated by `auto.busy` to avoid
+        # piling actions while an order is in flight):
+        #   1. Take-profit on any open holding (top bid ≥ entry + TP).
+        #   2. Skip the rest if we already hold a side (single-position rule).
+        #   3. Buy on signal — log + ensure_future(_place_buy).
+        m    = self.state.market
+        auto = self.state.auto
+        if auto.busy or m is None:
+            return
+
+        # ── 1. Take-profit on any open holding ───────────────────────────
+        # Claim auto.busy synchronously *before* ensure_future, so the next
+        # tick (which may run before the scheduled coroutine actually starts)
+        # sees busy=True and skips. Otherwise multiple ticks at @50ms can all
+        # see busy=False/holding=set and pile up duplicate sells before the
+        # first one clears the holding.
+        if auto.holding_up is not None:
+            top_up_bid = max(self.state.up_bids.keys()) if self.state.up_bids else 0.0
+            if top_up_bid > 0 and (top_up_bid - auto.holding_up.entry_price) >= MOMENT_TP_PER_SHARE:
+                auto.busy = True
+                asyncio.ensure_future(self._place_sell(
+                    "UP", auto.holding_up.token, top_up_bid,
+                    auto.holding_up.shares, "FOK", "MOMENT_TP",
+                ))
+                return
+        elif auto.holding_down is not None:
+            top_dn_bid = max(self.state.down_bids.keys()) if self.state.down_bids else 0.0
+            if top_dn_bid > 0 and (top_dn_bid - auto.holding_down.entry_price) >= MOMENT_TP_PER_SHARE:
+                auto.busy = True
+                asyncio.ensure_future(self._place_sell(
+                    "DOWN", auto.holding_down.token, top_dn_bid,
+                    auto.holding_down.shares, "FOK", "MOMENT_TP",
+                ))
+                return
+
+        # ── 2. Single-position rule: no buys while either side is held ───
+        if auto.holding_up is not None or auto.holding_down is not None:
+            return
+
+        # ── 3. Buy on signal ─────────────────────────────────────────────
         avg_price_in_track = sum(track) / len(track)
         target = self.state.target_price
         if target > 0:
             diff = price - avg_price_in_track
             if diff >= MOMENT_THRESHOLD_USD and price > target:
                 up_ask = min(self.state.up_asks.keys()) if self.state.up_asks else 0.0
-                if up_ask < MOMENT_MAX_SHARE_PRICE:
+                # Range gate: reject deeply-skewed asks on either side.
+                # MIN floor blocks "lottery-ticket" entries (mostly-priced-out
+                # outcomes); MAX ceiling blocks "no-upside" entries.
+                if MOMENT_MIN_SHARE_PRICE <= up_ask < MOMENT_MAX_SHARE_PRICE:
                     if now - self._last_signal_ts["UP"] >= MOMENT_COOLDOWN_SEC:
-                        # TODO: Trigger buy UP signal here.
-                        # After buying UP, if the current UP sell price - bought UP price ≥ 8 cents, that would be a strong signal to sell UP.
                         self.log("signal", f"THIS IS BUY UP MOMENT: {up_ask:.3f}")
                         self._last_signal_ts["UP"] = now
+                        # Claim the busy slot synchronously (see TP-sell
+                        # comment above) — without this, two ticks within
+                        # the same loop iteration can both see busy=False
+                        # and queue duplicate buys.
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_buy(
+                            "UP", m.up_token, up_ask, auto.size, "FOK",
+                            f"MOMENT_UP {up_ask:.3f}",
+                        ))
             elif diff <= -MOMENT_THRESHOLD_USD and price < target:
                 dn_ask = min(self.state.down_asks.keys()) if self.state.down_asks else 0.0
-                if dn_ask < MOMENT_MAX_SHARE_PRICE:
+                if MOMENT_MIN_SHARE_PRICE <= dn_ask < MOMENT_MAX_SHARE_PRICE:
                     if now - self._last_signal_ts["DOWN"] >= MOMENT_COOLDOWN_SEC:
-                        # TODO: Trigger buy DOWN signal here.
-                        # After buying DOWN, if the current DOWN sell price - bought DOWN price ≥ 8 cents, that would be a strong signal to sell DOWN.
                         self.log("signal", f"THIS IS BUY DOWN MOMENT: {dn_ask:.3f}")
                         self._last_signal_ts["DOWN"] = now
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_buy(
+                            "DOWN", m.down_token, dn_ask, auto.size, "FOK",
+                            f"MOMENT_DOWN {dn_ask:.3f}",
+                        ))
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
@@ -731,6 +808,63 @@ class BotEngine:
 
     async def _on_market_rotation(self, market) -> None:
         async with self._lock:
+            # ── Settle any held positions BEFORE clearing them. ──────────
+            # Polymarket resolves the binary at $1 (win) or $0 (loss). We
+            # approximate the resolution using the last Pyth tick vs the
+            # window's openPrice (target_price). Without this, an open
+            # position at rotation would be silently abandoned and the
+            # paper-balance widget would tick back up by openCost — looking
+            # exactly like a "balance reset to init" bug.
+            #
+            # If target_price was never populated for this window we cannot
+            # settle reliably; we log a warning and skip the credit. The
+            # cost of the entry is effectively forfeited (paid for, never
+            # realized) — same behavior as the prior strategy code.
+            btc_price    = self.state.btc_price
+            target_price = self.state.target_price
+            holdings = []
+            if self.state.auto.holding_up is not None:
+                holdings.append(self.state.auto.holding_up)
+            if self.state.auto.holding_down is not None:
+                holdings.append(self.state.auto.holding_down)
+            for holding in holdings:
+                if target_price <= 0.0:
+                    self.log(
+                        "auto",
+                        f"⏰ {holding.direction} resolved but target_price=0 "
+                        f"— skipping P&L credit (entry={holding.entry_price:.3f}, "
+                        f"shares={holding.shares:.2f})",
+                        level="warn",
+                    )
+                    continue
+                # Polymarket resolves UP=YES on BTC_END >= BTC_START (ties go to UP).
+                if holding.direction == "UP":
+                    settle_value_per_share = 1.0 if btc_price >= target_price else 0.0
+                else:  # DOWN
+                    settle_value_per_share = 1.0 if btc_price < target_price else 0.0
+                pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares
+                self.state.auto.realized_pnl_today += pnl_usd
+                outcome = "WIN" if settle_value_per_share > 0.0 else "LOSS"
+                self.log(
+                    "auto",
+                    f"⏰ {holding.direction} resolved {outcome} "
+                    f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
+                )
+                self.log_trade(
+                    f"⏰ {holding.direction} resolved {outcome}  "
+                    f"entry={holding.entry_price:.3f}  "
+                    f"settle={settle_value_per_share:.0f}  "
+                    f"pnl={pnl_usd:+.2f}"
+                )
+                self._emit_trade(
+                    action="sell",
+                    direction=holding.direction,
+                    reason="Resolution",
+                    price=settle_value_per_share,
+                    size=holding.shares,
+                    status="confirmed",
+                )
+
             self.state.up_bids.clear()
             self.state.up_asks.clear()
             self.state.down_bids.clear()
@@ -1094,6 +1228,12 @@ class BotEngine:
                 "data": {"orders": [self._open_order_to_dict(o) for o in orders]},
             })
         except Exception as e:
+            # status_code=None marks transient transport errors (DNS hiccup,
+            # connection reset, brief timeout) — they recover on the next 10s
+            # tick and aren't worth logging. Real API errors carry a code.
+            msg = str(e)
+            if "status_code=None" in msg:
+                return
             self.log("clob", f"Orders refresh error: {e}", level="warn")
 
     def _refresh_balance(self) -> None:
@@ -1132,6 +1272,12 @@ class BotEngine:
                 },
             })
         except Exception as e:
+            # Same transient-blip filter as _refresh_orders. The inner
+            # for-loop already retries across multiple RPCs; this outer
+            # except only fires on something the retry loop didn't handle.
+            msg = str(e)
+            if "status_code=None" in msg:
+                return
             self.log("clob", f"Balance fetch error: {e}", level="warn")
 
     # ── Worker: bullpen preflight + approve --check ──────────────────────────
@@ -1355,6 +1501,9 @@ class BotEngine:
         state = asdict(self.state)
         # asdict only walks fields, so it drops Position.pnl / pnl_pct (@property).
         state["positions"] = [self._position_to_dict(p) for p in self.state.positions]
+        # spot_history is a deque internally for O(1) trim; coerce to list so
+        # JSON serialization (and the frontend's array-typed wire schema) works.
+        state["spot_history"] = list(self.state.spot_history)
         # Paper-mode metadata. STRAT_PAPER_MODE gates the frontend's paper-mode
         # indicator; STRAT_PAPER_BALANCE_INIT was used by the old Strategy v2
         # paper-balance widget alongside auto.realized_pnl_today, which no

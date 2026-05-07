@@ -27,6 +27,13 @@ MOMENT_COOLDOWN_SEC      = float(os.getenv("MOMENT_COOLDOWN_SEC",      "5.0"))
 # in $) already exceeds this. At >$0.95/share the market has priced in the
 # outcome and the trade has almost no upside left.
 MOMENT_MAX_SHARE_PRICE   = float(os.getenv("MOMENT_MAX_SHARE_PRICE",   "0.95"))
+# Suppress the signal when the relevant side's top ask is below this (the
+# "lottery-ticket" floor). A very cheap ask means the market is heavily
+# skewed against that side; at $0.01 you'd lose the entry on settlement.
+MOMENT_MIN_SHARE_PRICE   = float(os.getenv("MOMENT_MIN_SHARE_PRICE",   "0.30"))
+# Take-profit per share (in $) for signal-triggered positions. Sell the
+# held side when its top bid rises this far above entry. 0.08 = +8 ¢/sh.
+MOMENT_TP_PER_SHARE      = float(os.getenv("MOMENT_TP_PER_SHARE",      "0.08"))
 
 # ── Paper-mode (manual buy/sell book-walk simulator) ─────────────────────────
 STRAT_PAPER_MODE         = os.getenv("STRAT_PAPER_MODE", "0") == "1"

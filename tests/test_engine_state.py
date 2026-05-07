@@ -15,7 +15,7 @@ def test_engine_state_defaults():
     assert s.up_asks == {}
     assert s.down_bids == {}
     assert s.down_asks == {}
-    assert s.spot_history == []
+    assert list(s.spot_history) == []
     assert s.positions == []
     assert s.open_orders == []
 

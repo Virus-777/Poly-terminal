@@ -34,6 +34,6 @@ async def test_market_rotation_clears_state():
     assert eng.state.down_asks == {}
     assert eng.state.target_price == 0.0
     # spot_history is preserved so the chart stays continuous across rotations.
-    assert eng.state.spot_history == [(1.0, 78000.0)]
+    assert list(eng.state.spot_history) == [(1.0, 78000.0)]
     assert eng.state.auto.holding_up is None
     assert eng.state.auto.buy_count  == 0
