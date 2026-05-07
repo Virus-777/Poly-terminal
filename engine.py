@@ -25,11 +25,19 @@ from config import (
     CLOB_OK,
     ClobClient,
     FUNDER_ADDR,
+    MOMENT_COOLDOWN_SEC,
+    MOMENT_MAX_SHARE_PRICE,
+    MOMENT_THRESHOLD_USD,
     OpenOrderParams,
     POLY_WS_URL,
     POLYGON_RPCS,
     PRIVATE_KEY,
     PYTH_BTC_ID,
+    PYTH_PRO_API_KEY,
+    PYTH_PRO_BTC_ID,
+    PYTH_PRO_CHANNEL,
+    PYTH_PRO_ENABLED,
+    PYTH_PRO_WS_URL,
     SIG_TYPE,
     WALLET_ADDR,
 )
@@ -65,6 +73,9 @@ class EngineState:
     chainlink_price:  float = 0.0
     chainlink_ts:     float = 0.0
     spot_history:     list[tuple[float, float]] = field(default_factory=list)   # [(ts, price), ...]
+    # Last 10 BTC prices, newest at index 0, oldest at the last position.
+    # Used for the momentum-vs-target signal check in _on_pyth_tick.
+    btc_price_track:  list[float] = field(default_factory=list)
     # ── Connections ─────────────────────────────────────────────────────────
     pyth_connected:      bool = False
     poly_connected:      bool = False
@@ -91,7 +102,7 @@ class EngineState:
 _MARKUP_RE = re.compile(r"\[/?[\w\s]+\]")
 _KNOWN_SOURCES = {
     "pyth", "poly", "auto", "clob", "market", "chainlink",
-    "preflight", "approve", "engine",
+    "preflight", "approve", "engine", "signal",
 }
 
 
@@ -147,6 +158,8 @@ class BotEngine:
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
+        # Per-side cooldown for the BUY UP/DOWN MOMENT signal.
+        self._last_signal_ts: dict[str, float] = {"UP": 0.0, "DOWN": 0.0}
 
     # ── Trade event emission ─────────────────────────────────────────────────
     def _emit_trade(
@@ -577,6 +590,58 @@ class BotEngine:
                 self.log("pyth", f"Disconnected – {e}", level="warn")
                 await asyncio.sleep(3)
 
+    # ── Worker: Pyth Pro (Lazer) low-latency WebSocket feed ──────────────────
+    async def _worker_pyth_pro(self) -> None:
+        url = PYTH_PRO_WS_URL
+        headers = {"Authorization": f"Bearer {PYTH_PRO_API_KEY}"}
+        sub_msg = json.dumps({
+            "type":               "subscribe",
+            "subscriptionId":     1,
+            "channel":            PYTH_PRO_CHANNEL,
+            "formats":            [],
+            "properties":         ["price", "exponent"],
+            "priceFeedIds":       [PYTH_PRO_BTC_ID],
+            "parsed":             True,
+            "deliveryFormat":     "json",
+            "jsonBinaryEncoding": "hex",
+        })
+        retry_delay = 3
+        self.log("pyth", f"Connecting (Pro / {PYTH_PRO_CHANNEL})…")
+        while not self._stopped:
+            try:
+                async with websockets.connect(
+                    url,
+                    additional_headers=headers,
+                    ping_interval=20, ping_timeout=20,
+                    open_timeout=10,
+                ) as ws:
+                    await ws.send(sub_msg)
+                    self._set_pyth_connected(True)
+                    retry_delay = 3
+                    self.log("pyth", f"Connected (Pro / {PYTH_PRO_CHANNEL})")
+                    while not self._stopped:
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=30)
+                        except asyncio.TimeoutError:
+                            # Lazer should push within the channel cadence; 30s without
+                            # a single message means the connection is stalled.
+                            raise RuntimeError("no message for 30s")
+                        msg = json.loads(raw)
+                        if msg.get("type") != "streamUpdated":
+                            continue
+                        feeds = (msg.get("parsed") or {}).get("priceFeeds") or []
+                        if not feeds:
+                            continue
+                        f = feeds[0]
+                        # price is i64 mantissa as a string; exponent is i16.
+                        price = float(f["price"]) * (10 ** int(f["exponent"]))
+                        self._on_pyth_tick(price)
+            except Exception as e:
+                self._set_pyth_connected(False)
+                self.log("pyth", f"Disconnected (Pro) – {e} (retry in {retry_delay}s)", level="warn")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
+
     def _set_pyth_connected(self, ok: bool) -> None:
         if self.state.pyth_connected != ok:
             self.state.pyth_connected = ok
@@ -600,12 +665,37 @@ class BotEngine:
         cutoff = now - 310
         self.state.spot_history = [(t, p) for t, p in self.state.spot_history if t >= cutoff]
 
+        # Rolling last-10 price track (newest first, oldest last).
+        track = self.state.btc_price_track
+        track.insert(0, price)
+        del track[10:]
+
         # btc_tick — high frequency
         self.broadcast({
             "type": "btc_tick",
             "ts":   now,
             "data": {"price": price, "prev": prev},
         })
+
+        # Momentum-vs-target signal: fire when the current price has run away
+        # from the last-10 average by ≥ $5 in the same direction as the side
+        # of the target line we're on.
+        avg_price_in_track = sum(track) / len(track)
+        target = self.state.target_price
+        if target > 0:
+            diff = price - avg_price_in_track
+            if diff >= MOMENT_THRESHOLD_USD and price > target:
+                up_ask = min(self.state.up_asks.keys()) if self.state.up_asks else 0.0
+                if up_ask <= MOMENT_MAX_SHARE_PRICE:
+                    if now - self._last_signal_ts["UP"] >= MOMENT_COOLDOWN_SEC:
+                        self.log("signal", "THIS IS BUY UP MOMENT")
+                        self._last_signal_ts["UP"] = now
+            elif diff <= -MOMENT_THRESHOLD_USD and price < target:
+                dn_ask = min(self.state.down_asks.keys()) if self.state.down_asks else 0.0
+                if dn_ask <= MOMENT_MAX_SHARE_PRICE:
+                    if now - self._last_signal_ts["DOWN"] >= MOMENT_COOLDOWN_SEC:
+                        self.log("signal", "THIS IS BUY DOWN MOMENT")
+                        self._last_signal_ts["DOWN"] = now
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
@@ -1132,7 +1222,15 @@ class BotEngine:
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
         self._started_at = time.time()
-        self._tasks.append(asyncio.create_task(self._worker_pyth(),              name="pyth"))
+        # Pick the price-feed worker once at startup. PYTH_PRO_ENABLED+key
+        # → Lazer WebSocket; otherwise Hermes SSE. Mismatch (enabled with
+        # no key) falls back to SSE with a warning so the bot still runs.
+        if PYTH_PRO_ENABLED and PYTH_PRO_API_KEY:
+            self._tasks.append(asyncio.create_task(self._worker_pyth_pro(),      name="pyth-pro"))
+        else:
+            if PYTH_PRO_ENABLED and not PYTH_PRO_API_KEY:
+                self.log("pyth", "PYTH_PRO_ENABLED=1 but PYTH_PRO_API_KEY is empty — falling back to Hermes SSE", level="warn")
+            self._tasks.append(asyncio.create_task(self._worker_pyth(),          name="pyth"))
         self._tasks.append(asyncio.create_task(self._worker_market_loop(),       name="market-loop"))
         self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
         self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))

@@ -13,6 +13,21 @@ SIG_TYPE     = int(os.getenv("SIG_TYPE", "0"))
 # ── Manual-trade defaults ─────────────────────────────────────────────────────
 AUTO_SIZE_DEFAULT        = float(os.getenv("AUTO_SIZE",                "5.0"))
 
+# ── BUY-moment momentum signal ────────────────────────────────────────────────
+# How far the current BTC price must run ahead of (or behind) the rolling
+# 10-tick average — in USD — before _on_pyth_tick logs a "BUY UP/DOWN MOMENT".
+# The signal also requires the current price to be on the same side of
+# target_price as the move direction.
+MOMENT_THRESHOLD_USD     = float(os.getenv("MOMENT_THRESHOLD_USD",     "5.0"))
+# Per-side cooldown in seconds: once a BUY UP MOMENT fires, suppress further
+# BUY UP MOMENT logs until this many seconds have passed (DOWN side tracked
+# independently).
+MOMENT_COOLDOWN_SEC      = float(os.getenv("MOMENT_COOLDOWN_SEC",      "5.0"))
+# Suppress the signal when the relevant side's top ask (cost to buy a share,
+# in $) already exceeds this. At >$0.95/share the market has priced in the
+# outcome and the trade has almost no upside left.
+MOMENT_MAX_SHARE_PRICE   = float(os.getenv("MOMENT_MAX_SHARE_PRICE",   "0.95"))
+
 # ── Paper-mode (manual buy/sell book-walk simulator) ─────────────────────────
 STRAT_PAPER_MODE         = os.getenv("STRAT_PAPER_MODE", "0") == "1"
 STRAT_PAPER_REJECT_PROB  = float(os.getenv("STRAT_PAPER_REJECT_PROB", "0.01"))
@@ -30,6 +45,16 @@ POLY_WS_URL  = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 PYTH_WS_URL  = "wss://hermes.pyth.network/ws"
 PYTH_BTC_ID  = "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43"
 CHAIN_ID     = 137
+
+# ── Pyth Pro (Lazer) low-latency feed ────────────────────────────────────────
+# When enabled, replaces the Hermes SSE worker with a WebSocket subscription
+# to Pyth Pro at the chosen channel cadence (default 50 ms vs Hermes' ~400 ms).
+# Falls back to Hermes if enabled but the API key is missing.
+PYTH_PRO_ENABLED  = os.getenv("PYTH_PRO_ENABLED", "0") == "1"
+PYTH_PRO_API_KEY  = os.getenv("PYTH_PRO_API_KEY", "")
+PYTH_PRO_CHANNEL  = os.getenv("PYTH_PRO_CHANNEL", "fixed_rate@50ms")
+PYTH_PRO_WS_URL   = "wss://pyth-lazer-0.dourolabs.app/v1/stream"
+PYTH_PRO_BTC_ID   = 1   # numeric pyth_lazer_id for Crypto.BTC/USD
 # Polymarket CLOB conditional outcome balances are in 10^6 raw units (see API errors: balance vs order amount).
 OUTCOME_TOKEN_DECIMALS = 6
 

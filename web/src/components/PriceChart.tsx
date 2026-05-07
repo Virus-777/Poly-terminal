@@ -27,6 +27,62 @@ function formatET(time: Time): string {
     : '';
 }
 
+// Refresh the dashed target priceLine. When the target lies outside the
+// chart's visible price range, the line is clamped to the top/bottom edge
+// of the pane (with an arrow in the title and a red color so the operator
+// knows the actual target is out of view). When the target is in range,
+// the line is drawn at the target with the default styling.
+function refreshTargetLine(
+  chart: IChartApi | null,
+  series: ISeriesApi<'Area'> | null,
+  lineRef: { current: IPriceLine | null },
+  target: number,
+): void {
+  if (!chart || !series) return;
+  if (lineRef.current) {
+    series.removePriceLine(lineRef.current);
+    lineRef.current = null;
+  }
+  if (target <= 0) return;
+
+  // Map y=0 (top of chart container) and y=paneHeight (bottom of price
+  // pane, just above the time axis) back to prices to recover the visible
+  // price range. Subtracting the time-scale height keeps the bottom probe
+  // inside the price pane.
+  const totalHeight = chart.chartElement()?.clientHeight ?? 0;
+  const tsHeight    = chart.timeScale().height();
+  const paneHeight  = Math.max(1, totalHeight - tsHeight);
+  const pTop = series.coordinateToPrice(0);
+  const pBot = series.coordinateToPrice(paneHeight);
+
+  let drawPrice = target;
+  let title     = 'Target';
+  let color     = '#c4c4c4';
+
+  if (pTop !== null && pBot !== null) {
+    const visibleHigh = Math.max(Number(pTop), Number(pBot));
+    const visibleLow  = Math.min(Number(pTop), Number(pBot));
+    if (target > visibleHigh) {
+      drawPrice = visibleHigh;
+      title     = 'Target ↑';
+      color     = '#ef4444';
+    } else if (target < visibleLow) {
+      drawPrice = visibleLow;
+      title     = 'Target ↓';
+      color     = '#ef4444';
+    }
+  }
+
+  lineRef.current = series.createPriceLine({
+    price:            drawPrice,
+    color,
+    lineWidth:        1,
+    lineStyle:        LineStyle.Dashed,
+    axisLabelVisible: true,
+    title,
+  });
+}
+
 function PriceChartHeader() {
   const target = useStore(s => s.target);
   const btc    = useStore(s => s.btc);
@@ -58,6 +114,10 @@ function ChartCanvas() {
 
   const spotHistory = useStore(s => s.spotHistory);
   const target      = useStore(s => s.target);
+  // Latest target value, accessible from the ResizeObserver closure (which
+  // is created once on mount and would otherwise see only the initial value).
+  const targetRef   = useRef(target);
+  useEffect(() => { targetRef.current = target; }, [target]);
 
   // Create the chart once on mount; persists across market rotations so the
   // price line stays continuous. The backend keeps spot_history through
@@ -75,7 +135,7 @@ function ChartCanvas() {
         timeVisible:       true,
         secondsVisible:    true,
         barSpacing:        18,
-        rightOffset:       6,
+        rightOffset:       2,
         tickMarkFormatter: (t: Time) => formatET(t),
       },
       localization: {
@@ -91,8 +151,8 @@ function ChartCanvas() {
       lineWidth:         2,
       topColor:          'rgba(245, 166, 35, 0.18)',
       bottomColor:       'rgba(245, 166, 35, 0)',
-      priceLineVisible:  false,
-      lastValueVisible:  false,
+      priceLineVisible:  true,
+      lastValueVisible:  true,
     });
     chartRef.current  = chart;
     seriesRef.current = series;
@@ -106,6 +166,8 @@ function ChartCanvas() {
       if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resizeRaf = requestAnimationFrame(() => {
         chart.applyOptions({ width: w, height: h });
+        // Resizing changes the visible price range — re-clamp the target line.
+        refreshTargetLine(chart, series, targetLineRef, targetRef.current);
       });
     });
     ro.observe(containerRef.current);
@@ -163,25 +225,12 @@ function ChartCanvas() {
     lastDataRef.current = cur;
   }, [spotHistory]);
 
-  // Maintain the dashed target priceLine.
+  // Maintain the dashed target priceLine. Re-runs on every data tick so the
+  // line stays clamped to the visible range as autoscale shifts it. Declared
+  // after the data-push effect so React runs it second within a tick.
   useEffect(() => {
-    const series = seriesRef.current;
-    if (!series) return;
-    if (targetLineRef.current) {
-      series.removePriceLine(targetLineRef.current);
-      targetLineRef.current = null;
-    }
-    if (target > 0) {
-      targetLineRef.current = series.createPriceLine({
-        price:            target,
-        color:            '#f5a623',
-        lineWidth:        1,
-        lineStyle:        LineStyle.Dashed,
-        axisLabelVisible: true,
-        title:            'Target',
-      });
-    }
-  }, [target]);
+    refreshTargetLine(chartRef.current, seriesRef.current, targetLineRef, target);
+  }, [spotHistory, target]);
 
   return <div ref={containerRef} className="w-full h-full" />;
 }

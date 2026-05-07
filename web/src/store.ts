@@ -514,6 +514,23 @@ export function applyEvent(ev: WireEvent): void {
       const next = [...cur.logs, ev.data];
       while (next.length > LOG_CAP) next.shift();
       set({ logs: next });
+      // Side-effect: BUY UP/DOWN MOMENT signals from the engine are
+      // surfaced as a toast so the operator catches them without watching
+      // the log panel. Backend already enforces a 5-second per-side
+      // cooldown, so no extra rate-limit is needed here.
+      if (ev.data.source === 'signal') {
+        const m = ev.data.msg.match(/^THIS IS BUY (UP|DOWN) MOMENT(?::\s*(.+))?$/);
+        if (m) {
+          const dir     = m[1] as 'UP' | 'DOWN';
+          const askInfo = m[2] ?? '';
+          pushToast({
+            ts:    ev.ts,
+            tone:  dir === 'UP' ? 'success' : 'danger',
+            title: `BUY ${dir} MOMENT`,
+            body:  askInfo ? `ask ${askInfo}` : '',
+          });
+        }
+      }
       return;
     }
     case 'trade': {
