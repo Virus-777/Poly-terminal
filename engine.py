@@ -686,15 +686,19 @@ class BotEngine:
             diff = price - avg_price_in_track
             if diff >= MOMENT_THRESHOLD_USD and price > target:
                 up_ask = min(self.state.up_asks.keys()) if self.state.up_asks else 0.0
-                if up_ask <= MOMENT_MAX_SHARE_PRICE:
+                if up_ask < MOMENT_MAX_SHARE_PRICE:
                     if now - self._last_signal_ts["UP"] >= MOMENT_COOLDOWN_SEC:
-                        self.log("signal", "THIS IS BUY UP MOMENT")
+                        # TODO: Trigger buy UP signal here.
+                        # After buying UP, if the current UP sell price - bought UP price ≥ 8 cents, that would be a strong signal to sell UP.
+                        self.log("signal", f"THIS IS BUY UP MOMENT: {up_ask:.3f}")
                         self._last_signal_ts["UP"] = now
             elif diff <= -MOMENT_THRESHOLD_USD and price < target:
                 dn_ask = min(self.state.down_asks.keys()) if self.state.down_asks else 0.0
-                if dn_ask <= MOMENT_MAX_SHARE_PRICE:
+                if dn_ask < MOMENT_MAX_SHARE_PRICE:
                     if now - self._last_signal_ts["DOWN"] >= MOMENT_COOLDOWN_SEC:
-                        self.log("signal", "THIS IS BUY DOWN MOMENT")
+                        # TODO: Trigger buy DOWN signal here.
+                        # After buying DOWN, if the current DOWN sell price - bought DOWN price ≥ 8 cents, that would be a strong signal to sell DOWN.
+                        self.log("signal", f"THIS IS BUY DOWN MOMENT: {dn_ask:.3f}")
                         self._last_signal_ts["DOWN"] = now
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
