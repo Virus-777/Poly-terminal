@@ -1,6 +1,17 @@
 """FastAPI server: hosts the BotEngine, exposes /ws and /api/*, serves web/."""
 from __future__ import annotations
 
+import sys
+# Windows console default is cp1252 — emoji and box-drawing chars in log
+# messages (▶ ✓ ✗ 📝 …) raise UnicodeEncodeError from print() and crash
+# the task that emitted them. Reconfigure stdout/stderr to utf-8 with a
+# replace fallback so logs are always writable.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect

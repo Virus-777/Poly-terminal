@@ -65,7 +65,8 @@
       "Bash(findstr :8000)",
       "Bash(npx tsc *)",
       "Bash(npm test *)",
-      "Bash(npm run *)"
+      "Bash(npm run *)",
+      "WebFetch(domain:pypi.org)"
     ]
   }
 }

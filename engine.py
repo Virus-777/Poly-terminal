@@ -3,11 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import random
 import re
 import socket
 import time
+
+# py-clob-client v2 logs every non-200 response at ERROR with the URL + body.
+# In Polymarket's order flow, 400s are normal (FOK partial-fill rejection,
+# insufficient-balance guard, "wallet already has API key"). Our own
+# _submit_order / _refresh_orders code paths parse the response and surface
+# the error via BotEngine.log with engine context — the library line is
+# redundant noise. Silence it; real transport errors still raise exceptions
+# to the caller and get logged via our own handlers.
+logging.getLogger("py_clob_client_v2.http_helpers.helpers").setLevel(logging.CRITICAL)
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -505,6 +515,11 @@ class BotEngine:
             self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} avg_fill={avg_price:.4f}")
             self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  avg_fill={avg_price:.4f}")
             return True, None, avg_price
+
+        if self._clob is None:
+            msg = "CLOB not authenticated – cannot place order"
+            self.log("auto", f"✗ {side_label} {direction} FAILED: {msg}", level="error")
+            return False, msg, 0.0
 
         work_size  = size
         for attempt in range(2):
@@ -1189,7 +1204,7 @@ class BotEngine:
 
     def _refresh_orders(self) -> None:
         try:
-            raw = self._clob.get_orders(OpenOrderParams()) or []
+            raw = self._clob.get_open_orders(OpenOrderParams()) or []
             orders: list[OpenOrder] = []
             m = self.state.market
             for o in raw:
@@ -1237,48 +1252,78 @@ class BotEngine:
             self.log("clob", f"Orders refresh error: {e}", level="warn")
 
     def _refresh_balance(self) -> None:
+        # When the CLOB is authenticated, ONLY trust its balance response. It
+        # knows the funder/proxy address (via signature_type), so it returns
+        # the wallet that actually holds the USDC. The eth_call fallback
+        # queries WALLET_ADDR (the EOA), which holds $0 for proxy/safe setups
+        # — using it would overwrite a good $4.96 with a misleading $0 on
+        # every transient hiccup. Fall back to RPC only when there's no CLOB.
+        if self._clob is not None:
+            bal = self._collateral_balance_via_clob()
+        else:
+            bal = self._collateral_balance_via_rpc()
+        if bal is None:
+            return
+        self.state.balance = bal
+        self.broadcast({
+            "type": "balance",
+            "ts":   time.time(),
+            "data": {
+                "balance":       bal,
+                "portfolio_val": self.state.portfolio_val,
+            },
+        })
+
+    def _collateral_balance_via_clob(self) -> Optional[float]:
+        from config import AssetType, BalanceAllowanceParams, OUTCOME_TOKEN_DECIMALS
+        if not self._clob or AssetType is None or BalanceAllowanceParams is None:
+            return None
+        try:
+            r = self._clob.get_balance_allowance(BalanceAllowanceParams(
+                asset_type=AssetType.COLLATERAL,
+            ))
+            if not isinstance(r, dict):
+                return None
+            raw = r.get("balance")
+            if raw is None:
+                return None
+            return int(float(str(raw))) / (10 ** OUTCOME_TOKEN_DECIMALS)
+        except Exception as e:
+            msg = str(e)
+            if "status_code=None" in msg:
+                return None
+            self.log("clob", f"Balance fetch error: {e}", level="warn")
+            return None
+
+    def _collateral_balance_via_rpc(self) -> Optional[float]:
         _USDC = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
         try:
-            addr = WALLET_ADDR
+            addr = FUNDER_ADDR or WALLET_ADDR
             if not addr and self._clob:
                 addr = self._clob.get_address()
             if not addr:
-                return
+                return None
             addr_padded = addr.lower().replace("0x", "").zfill(64)
             payload = {
                 "jsonrpc": "2.0", "method": "eth_call", "id": 1,
                 "params": [{"to": _USDC, "data": f"0x70a08231{addr_padded}"}, "latest"],
             }
-            result = None
             with httpx.Client(timeout=8) as c:
                 for rpc in POLYGON_RPCS:
                     try:
                         r = c.post(rpc, json=payload)
                         result = r.json().get("result")
                         if result:
-                            break
+                            return int(result, 16) / 1_000_000
                     except Exception:
                         continue
-            if not result:
-                return
-            bal = int(result, 16) / 1_000_000
-            self.state.balance = bal
-            self.broadcast({
-                "type": "balance",
-                "ts":   time.time(),
-                "data": {
-                    "balance":       bal,
-                    "portfolio_val": self.state.portfolio_val,
-                },
-            })
+            return None
         except Exception as e:
-            # Same transient-blip filter as _refresh_orders. The inner
-            # for-loop already retries across multiple RPCs; this outer
-            # except only fires on something the retry loop didn't handle.
             msg = str(e)
             if "status_code=None" in msg:
-                return
+                return None
             self.log("clob", f"Balance fetch error: {e}", level="warn")
+            return None
 
     # ── Worker: bullpen preflight + approve --check ──────────────────────────
     async def _worker_preflight(self) -> None:
@@ -1342,10 +1387,33 @@ class BotEngine:
         if not PRIVATE_KEY:
             self.log("clob", "No PRIVATE_KEY in .env → read-only", level="warn")
             return
-        try:
-            await asyncio.to_thread(self._clob_init_sync)
-        except Exception as e:
-            self.log("clob", f"Auth failed – {e}", level="error")
+        # Retry indefinitely on transient transport errors (status_code=None,
+        # 5xx). A single network hiccup at startup must not leave self._clob
+        # as None for the rest of the session — without _clob, balance reads
+        # the wrong (EOA) address and every order crashes with NoneType.
+        delay = 3
+        attempt = 0
+        while not self._stopped:
+            attempt += 1
+            try:
+                await asyncio.to_thread(self._clob_init_sync)
+                return
+            except Exception as e:
+                msg = str(e)
+                transient = (
+                    "status_code=None" in msg
+                    or "Request exception" in msg
+                    or "timed out" in msg.lower()
+                    or any(f"status_code={c}" in msg for c in (500, 502, 503, 504))
+                )
+                if not transient:
+                    self.log("clob", f"Auth failed – {e}", level="error")
+                    return
+                self.log("clob",
+                         f"Auth attempt {attempt} failed ({e}); retrying in {delay}s",
+                         level="warn")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
 
     def _clob_init_sync(self) -> None:
         kwargs: dict = {"key": PRIVATE_KEY, "chain_id": CHAIN_ID}
@@ -1353,8 +1421,12 @@ class BotEngine:
             kwargs["signature_type"] = SIG_TYPE
         if FUNDER_ADDR and SIG_TYPE:
             kwargs["funder"] = FUNDER_ADDR
+        # retry_on_error=True wraps every POST in a single 30 ms-delay retry
+        # on transient errors (5xx, httpx network errors, status_code=None
+        # timeouts). Stacks with our own 2-attempt loop in _submit_order.
+        kwargs["retry_on_error"] = True
         client = ClobClient(CLOB_HOST, **kwargs)
-        client.set_api_creds(client.create_or_derive_api_creds())
+        client.set_api_creds(client.create_or_derive_api_key())
         self._clob = client
         self.state.clob_authenticated = True
         self.log("clob", "Authenticated ✓")

@@ -73,13 +73,13 @@ POLYGON_RPCS = [
 
 # ── Optional CLOB client ──────────────────────────────────────────────────────
 try:
-    from py_clob_client.client import ClobClient
-    from py_clob_client.clob_types import (
+    from py_clob_client_v2 import (
+        ClobClient,
         AssetType,
         BalanceAllowanceParams,
         MarketOrderArgs, OpenOrderParams, OrderArgs, OrderType,
     )
-    from py_clob_client.order_builder.constants import BUY as _BUY, SELL as _SELL
+    from py_clob_client_v2.order_builder.constants import BUY as _BUY, SELL as _SELL
     CLOB_OK = True
 except ImportError:
     CLOB_OK = False

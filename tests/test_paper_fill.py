@@ -5,7 +5,7 @@ import pytest
 
 import config
 from engine import BotEngine
-from py_clob_client.order_builder.constants import BUY, SELL
+from py_clob_client_v2.order_builder.constants import BUY, SELL
 
 
 @pytest.fixture
