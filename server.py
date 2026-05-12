@@ -62,13 +62,13 @@ class AutoConfigBody(BaseModel):
 class ManualBuyBody(BaseModel):
     direction:  str
     size_usd:   float
-    order_type: str = "FOK"
+    order_type: str = "FAK"
 
 
 class ManualSellBody(BaseModel):
     direction:  str
     shares:     float
-    order_type: str = "FOK"
+    order_type: str = "FAK"
 
 
 def _require_clob() -> None:

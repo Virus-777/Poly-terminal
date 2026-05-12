@@ -23,7 +23,7 @@ def test_engine_state_defaults():
 def test_auto_state_defaults():
     a = AutoState()
     assert a.enabled is False
-    assert a.order_type == "FOK"
+    assert a.order_type == "FAK"
     assert a.busy is False
     assert a.buy_count == 0
     assert a.holding_up is None

@@ -44,7 +44,7 @@ export interface WireHolding {
 export interface WireAutoState {
   enabled:            boolean;
   size:               number;
-  order_type:         'FOK' | 'GTC';
+  order_type:         'FAK' | 'GTC';
   busy:               boolean;
   signal_pending:     boolean;
   buy_count:          number;
@@ -137,7 +137,7 @@ export type WireEvent =
 
 // REST request/response shapes
 export interface AutoToggleResp extends WireAutoState {}
-export interface AutoConfigReq  { size: number; order_type: 'FOK' | 'GTC' }
-export interface ManualBuyReq   { direction: 'UP' | 'DOWN'; size_usd: number; order_type: 'FOK' | 'GTC' }
-export interface ManualSellReq  { direction: 'UP' | 'DOWN'; shares: number;    order_type: 'FOK' | 'GTC' }
+export interface AutoConfigReq  { size: number; order_type: 'FAK' | 'GTC' }
+export interface ManualBuyReq   { direction: 'UP' | 'DOWN'; size_usd: number; order_type: 'FAK' | 'GTC' }
+export interface ManualSellReq  { direction: 'UP' | 'DOWN'; shares: number;    order_type: 'FAK' | 'GTC' }
 export interface ManualResp     { ok: boolean; error: string | null }

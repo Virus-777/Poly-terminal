@@ -13,7 +13,7 @@ const baseState: WireEngineState = {
   balance: -1, portfolio_val: 0,
   positions: [], open_orders: [],
   auto: {
-    enabled: false, size: 5, order_type: 'FOK',
+    enabled: false, size: 5, order_type: 'FAK',
     busy: false, signal_pending: false, buy_count: 0,
     holding_up: null, holding_down: null,
     realized_pnl_today: 0, daily_killed: false,

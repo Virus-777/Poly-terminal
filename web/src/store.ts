@@ -29,7 +29,7 @@ export interface Holding {
 export interface AutoState {
   enabled:          boolean;
   size:             number;
-  orderType:        'FOK' | 'GTC';
+  orderType:        'FAK' | 'GTC';
   busy:             boolean;
   signalPending:    boolean;
   buyCount:         number;
@@ -141,7 +141,7 @@ const emptyOrderbook: Orderbook = {
 };
 
 const emptyAuto: AutoState = {
-  enabled: false, size: 5, orderType: 'FOK',
+  enabled: false, size: 5, orderType: 'FAK',
   busy: false, signalPending: false, buyCount: 0,
   holdingUp: null, holdingDown: null,
   realizedPnlToday: 0, dailyKilled: false,

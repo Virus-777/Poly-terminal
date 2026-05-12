@@ -42,7 +42,6 @@ from config import (
     MOMENT_TP_PER_SHARE,
     OpenOrderParams,
     POLY_WS_URL,
-    POLYGON_RPCS,
     PRIVATE_KEY,
     PYTH_BTC_ID,
     PYTH_PRO_API_KEY,
@@ -69,7 +68,12 @@ class Holding:
 class AutoState:
     enabled:        bool  = False
     size:           float = AUTO_SIZE_DEFAULT
-    order_type:     str   = "FOK"
+    # FAK (Fill-And-Kill): take whatever liquidity is available at the limit
+    # price and cancel the unfilled remainder. Better than FOK for scalping —
+    # a single CLOB-side tick between WS read and order arrival turns an FOK
+    # into status=cancelled; FAK partially fills instead. GTC is the limit
+    # option for resting orders.
+    order_type:     str   = "FAK"
     busy:           bool  = False
     buy_count:      int   = 0
     holding_up:     Optional[Holding] = None
@@ -180,6 +184,25 @@ class BotEngine:
         self._clob = None  # Optional[ClobClient]
         # Per-side cooldown for the BUY UP/DOWN MOMENT signal.
         self._last_signal_ts: dict[str, float] = {"UP": 0.0, "DOWN": 0.0}
+        # Latency-instrumentation handshake between _submit_order and the
+        # wrapped client._post (installed in _clob_init_sync). When _submit_order
+        # sets _http_post_active=True, every subsequent _post call records its
+        # own wall time into _last_http_post_ms. Order-submit serialization
+        # via auto.busy means at most one _post is in flight per ts read.
+        self._http_post_active:  bool  = False
+        self._last_http_post_ms: float = 0.0
+        # On-chain CONDITIONAL (outcome-token) share balance cache.
+        # token_id -> (shares_on_chain, refreshed_at_ts). Populated by
+        # _worker_positions_loop's periodic refresh and by _place_buy /
+        # _place_sell after a confirmed fill. _cap_sell_shares reads this
+        # to skip the per-SELL get_balance_allowance HTTP round-trip
+        # (~150–300 ms) whenever the cached entry is < COND_BALANCE_TTL old.
+        self._cond_balance: dict[str, tuple[float, float]] = {}
+
+    # Max age of a _cond_balance entry that can satisfy a SELL without a
+    # synchronous on-chain re-read. Must be < the background refresh interval
+    # in _worker_positions_loop so the cache is essentially always hot.
+    COND_BALANCE_TTL_SEC = 5.0
 
     # ── Trade event emission ─────────────────────────────────────────────────
     def _emit_trade(
@@ -277,7 +300,7 @@ class BotEngine:
     def set_auto_config(self, *, size: Optional[float], order_type: Optional[str]) -> dict:
         if size is not None and size > 0:
             self.state.auto.size = float(size)
-        if order_type in ("FOK", "GTC"):
+        if order_type in ("FAK", "GTC"):
             self.state.auto.order_type = order_type
         return self._broadcast_auto_state()
 
@@ -320,8 +343,19 @@ class BotEngine:
             available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
             actual_size = min(size, available_usdc)
 
+            # Cap to wallet USDC (with 1% headroom for fees) so we never fire
+            # a doomed over-budget order. The CLOB rejection of an over-budget
+            # FOK costs a full ~300–500 ms round-trip; clipping client-side is
+            # ~free. state.balance is refreshed every 2 s by _worker_positions_loop.
+            wallet_usdc = self.state.balance
+            if wallet_usdc > 0:
+                actual_size = min(actual_size, wallet_usdc * 0.99)
+
             if actual_size < 1.0:
-                self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
+                if wallet_usdc > 0 and actual_size < wallet_usdc:
+                    self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
+                else:
+                    self.log("auto", f"▷ BUY {direction} skipped — wallet USDC ${wallet_usdc:.2f} too low")
                 return
 
             self.log(
@@ -357,6 +391,12 @@ class BotEngine:
                 else:
                     self.state.auto.holding_down = holding
                 self.state.auto.buy_count += 1
+                # Bump the on-chain share-balance cache so the immediately
+                # following TP-SELL doesn't pay for a synchronous balance
+                # refetch. The next _worker_positions_loop tick (≤ 2 s)
+                # will reconcile with the authoritative CLOB value.
+                prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
+                self._cond_balance[token_id] = (prior_shares + shares, time.time())
                 self._emit_trade(
                     action="buy", direction=direction, reason=label,
                     price=effective_price, size=actual_size, status="confirmed",
@@ -381,6 +421,25 @@ class BotEngine:
     ) -> None:
         self.state.auto.busy = True
         size = self._cap_sell_shares(token_id, size)
+        # Pre-flight: on-chain balance is zero. Tracked holding is stale
+        # (unsettled buy, wrong token, or lost state). Clear it so the
+        # strategy stops re-firing SELL on phantom shares every tick, and
+        # skip the doomed CLOB round-trip entirely.
+        if size <= 0:
+            self.log(
+                "auto",
+                f"▷ SELL {direction} skipped — on-chain balance is 0 (clearing stale holding)",
+                level="warn",
+            )
+            if direction == "UP":
+                self.state.auto.holding_up = None
+            else:
+                self.state.auto.holding_down = None
+            if not self.state.auto.holding_up and not self.state.auto.holding_down:
+                self.state.auto.buy_count = 0
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
+            return
         m = self.state.market
         T = int(m.end_ts - time.time()) if m else 0
         holding = (self.state.auto.holding_up if direction == "UP"
@@ -423,6 +482,11 @@ class BotEngine:
                     self.state.auto.holding_down = None
                 if not self.state.auto.holding_up and not self.state.auto.holding_down:
                     self.state.auto.buy_count = 0
+                # Decrement the cached on-chain share balance. The
+                # _worker_positions_loop refresh will reconcile to the
+                # authoritative CLOB value on the next tick (≤ 2 s).
+                prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
+                self._cond_balance[token_id] = (max(0.0, prior_shares - size), time.time())
                 self._emit_trade(
                     action="sell", direction=direction, reason=reason,
                     price=effective_price, size=size, status="confirmed",
@@ -469,11 +533,32 @@ class BotEngine:
             # full tracked share count (floored to 6 decimal precision to
             # match Polymarket's outcome-token granularity).
             return math.floor(tracked_shares * 1_000_000) / 1_000_000
-        on_chain = self._conditional_balance_shares(token_id)
-        if on_chain is not None and on_chain > 0:
-            cap = min(tracked_shares, on_chain * 0.998)
+
+        # Read the cached on-chain share count first — _worker_positions_loop
+        # refreshes the cache every ~2 s in the background, and successful
+        # BUY/SELL fills update it synchronously. The synchronous CLOB GET
+        # only fires when the cache is empty or stale (cold start or a long
+        # network stall). This is the SELL hot-path latency win.
+        now = time.time()
+        cached = self._cond_balance.get(token_id)
+        if cached is not None and (now - cached[1]) < self.COND_BALANCE_TTL_SEC:
+            on_chain: Optional[float] = cached[0]
         else:
+            on_chain = self._conditional_balance_shares(token_id)
+            if on_chain is not None:
+                self._cond_balance[token_id] = (on_chain, now)
+
+        if on_chain is None:
+            # CLOB unreachable AND cache empty — fall back to tracked count
+            # with a 1% safety haircut against float drift.
             cap = tracked_shares * 0.99
+        elif on_chain <= 0:
+            # Definitively zero on-chain. Submitting anyway burns ~400ms per
+            # doomed attempt against the CLOB. Return 0 so _submit_order's
+            # `amt <= 0` guard short-circuits with no network round-trip.
+            return 0.0
+        else:
+            cap = min(tracked_shares, on_chain * 0.998)
         cap = math.floor(max(0.0, cap) * 1_000_000) / 1_000_000
         return cap
 
@@ -521,41 +606,134 @@ class BotEngine:
             self.log("auto", f"✗ {side_label} {direction} FAILED: {msg}", level="error")
             return False, msg, 0.0
 
+        # FAK slippage cap is computed per-attempt from the live WS book
+        # (see inside the loop). The pad below is the worst-case price
+        # tolerance: 5¢ on top of the current top-of-book for BUY, 5¢
+        # below for SELL. Widened from 3¢ after observing FAK kills during
+        # MOMENT_DOWN/UP signal moves — by the time our HTTP POST reaches
+        # the CLOB (~300–500 ms), market makers have already repriced and
+        # the 3¢ cushion was being cleared on volatile ticks. 5¢ is
+        # ~7–10 % worst-case slippage on a $0.50–0.70 share, which is
+        # still well inside the MOMENT_TP_PER_SHARE = 8¢ profit target.
+        SLIP_PAD = 0.05
+
         work_size  = size
         for attempt in range(2):
+            # Per-attempt latency breakdown — all in milliseconds:
+            #   cap    = synchronous get_balance_allowance(CONDITIONAL) when
+            #            _cond_balance cache is cold/stale (SELL only; BUY skips).
+            #            Steady state with the 2 s fast-tier refresh: 0 ms.
+            #   sdk    = SDK-internal time (EIP-712 sign + cache reads +
+            #            __ensure_market_info_cached on cold-cache markets +
+            #            retry-wrapper bookkeeping). = submit - post.
+            #   post   = pure HTTP POST round-trip to clob.polymarket.com,
+            #            captured via the _timed_post wrapper installed at
+            #            auth. This is the geographic-RTT floor.
+            #   submit = total time spent inside create_and_post_* (sdk + post).
+            #   total  = full _submit_order attempt including cap + exception handling.
+            t_start = time.perf_counter()
+            t_cap_ms = t_submit_ms = t_post_ms = 0.0
+            # Recompute the FAK slippage cap from the LIVE WS book on every
+            # attempt. Between attempt 1 and attempt 2 we typically see 1-2 s
+            # of latency during which the book may drift further away — using
+            # attempt 1's stale slip_price for attempt 2 was a leading cause
+            # of double-kills observed in production logs.
+            slip_price: Optional[float] = None
+            if order_type == "FAK":
+                book_top = price if attempt == 0 else 0.0  # only trust caller's price on attempt 1
+                if not book_top:
+                    book = (self.state.up_asks if side == _BUY and direction == "UP" else
+                            self.state.down_asks if side == _BUY else
+                            self.state.up_bids if direction == "UP" else
+                            self.state.down_bids)
+                    book_top = (min(book) if side == _BUY else max(book)) if book else 0.0
+                if book_top > 0:
+                    slip_price = (min(book_top + SLIP_PAD, 0.99) if side == _BUY
+                                  else max(book_top - SLIP_PAD, 0.01))
             try:
+                t0 = time.perf_counter()
                 amt = self._cap_sell_shares(token_id, work_size) if side == _SELL else work_size
+                t_cap_ms = (time.perf_counter() - t0) * 1000.0
                 if side == _SELL and amt <= 0:
-                    self.log("auto", f"✗ SELL {direction} FAILED: no spendable shares", level="error")
+                    total_ms = (time.perf_counter() - t_start) * 1000.0
+                    self.log(
+                        "auto",
+                        f"✗ SELL {direction} FAILED: no spendable shares  "
+                        f"[cap={t_cap_ms:.0f}ms total={total_ms:.0f}ms]",
+                        level="error",
+                    )
                     return False, "no spendable shares", 0.0
 
-                if order_type == "FOK":
-                    order = self._clob.create_market_order(MarketOrderArgs(
-                        token_id=token_id, amount=amt, side=side,
-                    ))
-                    resp = self._clob.post_order(order, OrderType.FOK)
-                else:
-                    order = self._clob.create_order(OrderArgs(
-                        token_id=token_id, price=price, size=amt, side=side,
-                    ))
-                    resp = self._clob.post_order(order, OrderType.GTC)
+                # For FOK BUY only: pass user_usdc_balance so the SDK's
+                # adjust_market_buy_amount caps `amount` client-side using
+                # the latest USDC balance + market fees. Without this, an
+                # over-budget order still gets signed and POSTed and then
+                # rejected by the CLOB with "balance is not enough" —
+                # wasting a full ~300–500 ms round-trip per attempt. The
+                # 0.99 headroom covers fee_rate * fee_exponent rounding
+                # the SDK adds back on top of `amount`.
+                usdc_bal = self.state.balance
+                # Enable the _post timing capture for the duration of this
+                # submit only — see _clob_init_sync for the wrapper.
+                self._last_http_post_ms = 0.0
+                self._http_post_active  = True
+                t1 = time.perf_counter()
+                try:
+                    if order_type == "FAK":
+                        resp = self._clob.create_and_post_market_order(
+                            MarketOrderArgs(
+                                token_id=token_id, amount=amt, side=side,
+                                price=slip_price or 0,
+                                user_usdc_balance=(usdc_bal * 0.99 if side == _BUY and usdc_bal > 0 else 0),
+                            ),
+                            order_type=OrderType.FAK,
+                        )
+                    else:
+                        resp = self._clob.create_and_post_order(
+                            OrderArgs(
+                                token_id=token_id, price=price, size=amt, side=side,
+                            ),
+                            order_type=OrderType.GTC,
+                        )
+                finally:
+                    self._http_post_active = False
+                t_submit_ms = (time.perf_counter() - t1) * 1000.0
+                t_post_ms   = self._last_http_post_ms
+                t_sdk_ms    = max(0.0, t_submit_ms - t_post_ms)
+                total_ms    = (time.perf_counter() - t_start) * 1000.0
 
                 oid    = (resp.get("orderID", "") or "")[:16] if isinstance(resp, dict) else ""
                 status = resp.get("status", "")               if isinstance(resp, dict) else str(resp)
                 filled = resp.get("size_matched", "")         if isinstance(resp, dict) else ""
+                slip_log = f" slip={slip_price:.3f}" if slip_price else ""
+                lat = (
+                    f"[cap={t_cap_ms:.0f}ms sdk={t_sdk_ms:.0f}ms "
+                    f"post={t_post_ms:.0f}ms submit={t_submit_ms:.0f}ms "
+                    f"total={total_ms:.0f}ms attempt={attempt+1}{slip_log}]"
+                )
                 msg = (
                     f"✓ {side_label} {direction} CONFIRMED  id={oid}  status={status}"
                     + (f"  filled={filled}" if filled else "")
+                    + f"  {lat}"
                 )
                 self.log("auto", msg)
                 sz_log = f"${amt:.2f}" if side == _BUY else f"{amt:.6f} sh"
+                price_log = slip_price if order_type == "FAK" else price
                 self.log_trade(
-                    f"✓ {side_label} {direction}  size={sz_log}  price={price}  "
-                    f"id={oid}  status={status}"
+                    f"✓ {side_label} {direction}  size={sz_log}  price={price_log}  "
+                    f"id={oid}  status={status}  {lat}"
                 )
                 return True, None, 0.0
 
             except Exception as e:
+                # Make sure the capture flag is cleared if create_and_post_*
+                # raised — the inner try/finally already does this for the
+                # happy path, but a raise from inside the with-block above
+                # would also flow through here. Idempotent.
+                self._http_post_active = False
+                total_ms = (time.perf_counter() - t_start) * 1000.0
+                t_post_ms = self._last_http_post_ms
+                t_sdk_ms  = max(0.0, t_submit_ms - t_post_ms) if t_submit_ms else 0.0
                 raw = e.args[0] if e.args else e
                 if hasattr(raw, "text"):
                     err = raw.text or str(raw)
@@ -565,8 +743,15 @@ class BotEngine:
                     err = (getattr(e, "error", None) or getattr(e, "message", None)
                            or str(e) or repr(e))
                 err = str(err).strip()
+                slip_log = f" slip={slip_price:.3f}" if slip_price else ""
+                lat = (
+                    f"[cap={t_cap_ms:.0f}ms sdk={t_sdk_ms:.0f}ms "
+                    f"post={t_post_ms:.0f}ms submit={t_submit_ms:.0f}ms "
+                    f"total={total_ms:.0f}ms{slip_log}]"
+                )
                 self.log_trade(
-                    f"✗ {side_label} {direction}  attempt={attempt+1}  size={work_size:.6f}  error={err}"
+                    f"✗ {side_label} {direction}  attempt={attempt+1}  size={work_size:.6f}  "
+                    f"{lat}  error={err}"
                 )
 
                 if side == _BUY and any(k in err.lower() for k in
@@ -741,7 +926,7 @@ class BotEngine:
                 auto.busy = True
                 asyncio.ensure_future(self._place_sell(
                     "UP", auto.holding_up.token, top_up_bid,
-                    auto.holding_up.shares, "FOK", "MOMENT_TP",
+                    auto.holding_up.shares, "FAK", "MOMENT_TP",
                 ))
                 return
         elif auto.holding_down is not None:
@@ -750,7 +935,7 @@ class BotEngine:
                 auto.busy = True
                 asyncio.ensure_future(self._place_sell(
                     "DOWN", auto.holding_down.token, top_dn_bid,
-                    auto.holding_down.shares, "FOK", "MOMENT_TP",
+                    auto.holding_down.shares, "FAK", "MOMENT_TP",
                 ))
                 return
 
@@ -778,7 +963,7 @@ class BotEngine:
                         # and queue duplicate buys.
                         auto.busy = True
                         asyncio.ensure_future(self._place_buy(
-                            "UP", m.up_token, up_ask, auto.size, "FOK",
+                            "UP", m.up_token, up_ask, auto.size, "FAK",
                             f"MOMENT_UP {up_ask:.3f}",
                         ))
             elif diff <= -MOMENT_THRESHOLD_USD and price < target:
@@ -789,7 +974,7 @@ class BotEngine:
                         self._last_signal_ts["DOWN"] = now
                         auto.busy = True
                         asyncio.ensure_future(self._place_buy(
-                            "DOWN", m.down_token, dn_ask, auto.size, "FOK",
+                            "DOWN", m.down_token, dn_ask, auto.size, "FAK",
                             f"MOMENT_DOWN {dn_ask:.3f}",
                         ))
 
@@ -890,9 +1075,24 @@ class BotEngine:
             self.state.auto.holding_up   = None
             self.state.auto.holding_down = None
             self.state.auto.buy_count    = 0
+            # Drop cached on-chain share counts for the previous window's
+            # tokens — they were settled at rotation, so any cached value
+            # is meaningless. _worker_positions_loop will repopulate for
+            # the new window within ~2 s.
+            self._cond_balance.clear()
             # spot_history is intentionally NOT cleared so the chart line
             # carries continuously across the 5-minute market boundary.
             # The 310-second retention in _on_pyth_tick keeps it bounded.
+        # Pre-warm the SDK's per-token caches (`tick_size`, `neg_risk`,
+        # `fee_info`) so the first order of the new window doesn't pay the
+        # ~100–200 ms lazy `__ensure_market_info_cached` HTTP GET. Fire and
+        # forget — by the time the strategy signals, the cache is hot. The
+        # SDK is sync-only, so wrap in to_thread.
+        if self._clob is not None:
+            asyncio.create_task(
+                asyncio.to_thread(self._clob.get_clob_market_info, market.condition_id),
+                name="prewarm-market-info",
+            )
         self._broadcast_auto_state()
 
     # ── Worker: Polymarket price-to-beat (openPrice) ─────────────────────────
@@ -1145,8 +1345,33 @@ class BotEngine:
 
     # ── Worker: positions + orders + balance refresh loop ────────────────────
     async def _worker_positions_loop(self) -> None:
+        """Two-tier refresh.
+
+        Every 2 s ("fast tier"): USDC balance and the per-token CONDITIONAL
+        share balances for the current up/down tokens. These feed the BUY
+        size cap and the SELL `_cond_balance` cache that lets `_cap_sell_shares`
+        skip its synchronous CLOB GET on the hot path.
+
+        Every 10 s ("slow tier", every 5th iteration): the Data API positions
+        list and open orders. These are display-only; their freshness doesn't
+        affect order-submission latency.
+        """
+        FAST_INTERVAL_SEC = 2
+        SLOW_EVERY_N = 5
+        counter = 0
         while not self._stopped:
-            await asyncio.sleep(10)
+            await asyncio.sleep(FAST_INTERVAL_SEC)
+            counter += 1
+            run_slow = (counter % SLOW_EVERY_N == 0)
+
+            # ── Fast tier (every 2 s) ─────────────────────────────────────
+            if self._clob:
+                await asyncio.to_thread(self._refresh_balance)
+                await asyncio.to_thread(self._refresh_cond_balance)
+
+            # ── Slow tier (every 10 s) ────────────────────────────────────
+            if not run_slow:
+                continue
             address = WALLET_ADDR
             if not address and self._clob:
                 try:
@@ -1175,7 +1400,22 @@ class BotEngine:
                 })
             if self._clob:
                 await asyncio.to_thread(self._refresh_orders)
-                await asyncio.to_thread(self._refresh_balance)
+
+    def _refresh_cond_balance(self) -> None:
+        """Re-read on-chain CONDITIONAL share balances for the current
+        market's up/down tokens. Keeps `_cond_balance` fresh enough that
+        `_cap_sell_shares` never has to fetch synchronously on the hot path.
+        """
+        m = self.state.market
+        if m is None:
+            return
+        now = time.time()
+        for token in (m.up_token, m.down_token):
+            if not token:
+                continue
+            shares = self._conditional_balance_shares(token)
+            if shares is not None:
+                self._cond_balance[token] = (shares, now)
 
     @staticmethod
     def _position_to_dict(p: Position) -> dict:
@@ -1252,18 +1492,29 @@ class BotEngine:
             self.log("clob", f"Orders refresh error: {e}", level="warn")
 
     def _refresh_balance(self) -> None:
-        # When the CLOB is authenticated, ONLY trust its balance response. It
-        # knows the funder/proxy address (via signature_type), so it returns
-        # the wallet that actually holds the USDC. The eth_call fallback
-        # queries WALLET_ADDR (the EOA), which holds $0 for proxy/safe setups
-        # — using it would overwrite a good $4.96 with a misleading $0 on
-        # every transient hiccup. Fall back to RPC only when there's no CLOB.
-        if self._clob is not None:
-            bal = self._collateral_balance_via_clob()
-        else:
-            bal = self._collateral_balance_via_rpc()
-        if bal is None:
+        # Authoritative balance source is py-clob-client's `get_balance_allowance`.
+        # The SDK knows the funder/proxy address (via signature_type), so it
+        # returns the wallet that actually holds the USDC — eth_call against
+        # WALLET_ADDR would read $0 for proxy/safe setups.
+        from config import AssetType, BalanceAllowanceParams, OUTCOME_TOKEN_DECIMALS
+        if not self._clob or AssetType is None or BalanceAllowanceParams is None:
             return
+        try:
+            r = self._clob.get_balance_allowance(BalanceAllowanceParams(
+                asset_type=AssetType.COLLATERAL,
+            ))
+        except Exception as e:
+            msg = str(e)
+            if "status_code=None" in msg:
+                return
+            self.log("clob", f"Balance fetch error: {e}", level="warn")
+            return
+        if not isinstance(r, dict):
+            return
+        raw = r.get("balance")
+        if raw is None:
+            return
+        bal = int(float(str(raw))) / (10 ** OUTCOME_TOKEN_DECIMALS)
         self.state.balance = bal
         self.broadcast({
             "type": "balance",
@@ -1274,108 +1525,145 @@ class BotEngine:
             },
         })
 
-    def _collateral_balance_via_clob(self) -> Optional[float]:
-        from config import AssetType, BalanceAllowanceParams, OUTCOME_TOKEN_DECIMALS
-        if not self._clob or AssetType is None or BalanceAllowanceParams is None:
-            return None
-        try:
-            r = self._clob.get_balance_allowance(BalanceAllowanceParams(
-                asset_type=AssetType.COLLATERAL,
-            ))
-            if not isinstance(r, dict):
-                return None
-            raw = r.get("balance")
-            if raw is None:
-                return None
-            return int(float(str(raw))) / (10 ** OUTCOME_TOKEN_DECIMALS)
-        except Exception as e:
-            msg = str(e)
-            if "status_code=None" in msg:
-                return None
-            self.log("clob", f"Balance fetch error: {e}", level="warn")
-            return None
-
-    def _collateral_balance_via_rpc(self) -> Optional[float]:
-        _USDC = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
-        try:
-            addr = FUNDER_ADDR or WALLET_ADDR
-            if not addr and self._clob:
-                addr = self._clob.get_address()
-            if not addr:
-                return None
-            addr_padded = addr.lower().replace("0x", "").zfill(64)
-            payload = {
-                "jsonrpc": "2.0", "method": "eth_call", "id": 1,
-                "params": [{"to": _USDC, "data": f"0x70a08231{addr_padded}"}, "latest"],
-            }
-            with httpx.Client(timeout=8) as c:
-                for rpc in POLYGON_RPCS:
-                    try:
-                        r = c.post(rpc, json=payload)
-                        result = r.json().get("result")
-                        if result:
-                            return int(result, 16) / 1_000_000
-                    except Exception:
-                        continue
-            return None
-        except Exception as e:
-            msg = str(e)
-            if "status_code=None" in msg:
-                return None
-            self.log("clob", f"Balance fetch error: {e}", level="warn")
-            return None
-
-    # ── Worker: bullpen preflight + approve --check ──────────────────────────
+    # ── Worker: SDK-driven preflight (server health + allowances) ────────────
     async def _worker_preflight(self) -> None:
-        for _ in range(30):
+        """Verify CLOB reachability and on-chain allowances using py-clob-client.
+
+        Replaces the prior `bullpen polymarket preflight` + `approve --check`
+        subprocess calls. Two phases:
+
+          1. Post-auth: `get_ok` + `get_server_time` confirm transport, then
+             `get_balance_allowance(COLLATERAL)` confirms USDC balance and the
+             USDC→Exchange allowance the CLOB will use for BUY orders.
+
+          2. After the first market arrives: `get_balance_allowance(CONDITIONAL,
+             token_id=up_token)` confirms the ERC-1155 sell approval.
+
+        For EOA accounts (SIG_TYPE=0) the CTF Exchange settles by calling
+        `transferFrom` on the user's wallet, so a non-zero allowance is
+        required and `/balance-allowance` returns the real ERC-20 value.
+
+        For POLY_PROXY / POLY_GNOSIS_SAFE accounts (SIG_TYPE>0) the proxy
+        contract holds the funds and the CTF Exchange settles via a relayer
+        that Polymarket pre-registers as a trusted operator inside the
+        proxy. No ERC-20 allowance exists between the proxy and the
+        Exchange — `/balance-allowance` correctly returns 0 even on a fully
+        usable wallet. We surface the values but skip the "needs approval"
+        warning since the on-chain storage we'd be checking is the wrong
+        slot for this signature type.
+
+        The CLOB caches per-wallet balance/allowance and only refreshes on
+        explicit `update_balance_allowance` calls, on filled trades, or on
+        TTL expiry. We call `update_balance_allowance` before each read to
+        force a re-check against on-chain state, so the reported numbers
+        are authoritative regardless of cache age.
+        """
+        from config import AssetType, BalanceAllowanceParams, OUTCOME_TOKEN_DECIMALS, SIG_TYPE
+        for _ in range(60):
             if self._clob:
                 break
             await asyncio.sleep(1)
-        self.log("preflight", "Running bullpen checks…")
+        if not self._clob:
+            self.log("preflight", "CLOB never authenticated — skipping", level="warn")
+            return
+
+        is_proxy = SIG_TYPE > 0
+        sig_label = {0: "EOA", 1: "POLY_PROXY", 2: "POLY_GNOSIS_SAFE"}.get(SIG_TYPE, f"SIG_TYPE={SIG_TYPE}")
+        self.log("preflight", f"Running SDK checks ({sig_label})…")
+
+        # ── Phase 1: transport + USDC allowance ─────────────────────────────
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "bullpen", "polymarket", "preflight",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
-            text = out.decode(errors="replace").strip()
-            for line in text.splitlines():
-                self.log("preflight", line)
-            if proc.returncode != 0:
-                self.log("preflight", "⚠ Checks failed — review above before trading", level="error")
-            else:
-                self.log("preflight", "All checks passed ✓")
-        except FileNotFoundError:
-            self.log("preflight", "bullpen CLI not installed — skipping", level="warn")
-            return
-        except asyncio.TimeoutError:
-            self.log("preflight", "Timed out", level="error")
-            return
+            await asyncio.to_thread(self._clob.get_ok)
+            srv_time = await asyncio.to_thread(self._clob.get_server_time)
+            self.log("preflight", f"CLOB reachable ✓ (server_time={srv_time})")
         except Exception as e:
-            self.log("preflight", f"error: {e}", level="error")
+            self.log("preflight", f"CLOB unreachable: {e}", level="error")
             return
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "bullpen", "polymarket", "approve", "--check",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
+            # Force CLOB to re-read on-chain state for COLLATERAL (USDC). Without
+            # this, the cache returns "0" on a cold bot start and yields a false
+            # "allowance missing" warning even on fully-approved wallets.
+            await asyncio.to_thread(
+                self._clob.update_balance_allowance,
+                BalanceAllowanceParams(asset_type=AssetType.COLLATERAL),
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-            text = out.decode(errors="replace").strip()
-            tl = text.lower()
-            approved = "approved" in tl and "not approved" not in tl and "not set" not in tl
-            if approved:
+            r = await asyncio.to_thread(
+                self._clob.get_balance_allowance,
+                BalanceAllowanceParams(asset_type=AssetType.COLLATERAL),
+            )
+            bal_raw  = int(float(str((r or {}).get("balance",  "0"))))
+            allw_raw = int(float(str((r or {}).get("allowance", "0"))))
+            bal_usdc = bal_raw  / (10 ** OUTCOME_TOKEN_DECIMALS)
+            allw_usdc = allw_raw / (10 ** OUTCOME_TOKEN_DECIMALS)
+            if is_proxy:
+                # Proxy accounts don't use a standard ERC-20 allowance; the
+                # value is informational only. The wallet is usable iff orders
+                # actually fill, not iff this number is non-zero.
+                self.log("preflight",
+                         f"USDC balance ${bal_usdc:.2f}  "
+                         f"(allowance n/a for {sig_label} — relayer settlement)")
+            else:
+                self.log("preflight", f"USDC balance ${bal_usdc:.2f}  allowance ${allw_usdc:.2f}")
+                if allw_raw <= 0:
+                    self.log(
+                        "preflight",
+                        "⚠ USDC allowance is 0 even after cache refresh — approve the "
+                        "CTF Exchange to spend USDC before placing BUY orders",
+                        level="warn",
+                    )
+        except Exception as e:
+            self.log("preflight", f"USDC allowance check error: {e}", level="warn")
+
+        # ── Phase 2: ERC-1155 (CONDITIONAL) allowance check ─────────────────
+        # The CONDITIONAL allowance is a per-operator flag — when the user
+        # calls setApprovalForAll(CTFExchange, true) once, the SDK reports
+        # allowance=MaxUint256 for every outcome token. So we only need one
+        # token to confirm: the current up_token.
+        for _ in range(60):
+            if self.state.market is not None:
+                break
+            await asyncio.sleep(1)
+        m = self.state.market
+        if m is None:
+            self.log("approve", "No market arrived in 60s — skipping ERC-1155 check", level="warn")
+            return
+        try:
+            # Same cold-cache-refresh dance for CONDITIONAL. Per-token, but the
+            # setApprovalForAll boolean is per-operator, so refreshing once for
+            # the current up_token is sufficient to surface the real state.
+            await asyncio.to_thread(
+                self._clob.update_balance_allowance,
+                BalanceAllowanceParams(
+                    asset_type=AssetType.CONDITIONAL,
+                    token_id=m.up_token,
+                ),
+            )
+            r = await asyncio.to_thread(
+                self._clob.get_balance_allowance,
+                BalanceAllowanceParams(
+                    asset_type=AssetType.CONDITIONAL,
+                    token_id=m.up_token,
+                ),
+            )
+            allw_raw = int(float(str((r or {}).get("allowance", "0"))))
+            if is_proxy:
+                # Same proxy caveat as Phase 1: the ERC-1155 `isApprovedForAll`
+                # slot we'd be reading is not the one the relayer-settled CTF
+                # Exchange consults for SIG_TYPE>0. Show the value but skip
+                # the "approval missing" warning.
+                self.log("approve",
+                         f"ERC-1155 allowance n/a for {sig_label} (relayer settlement); "
+                         f"raw allowance={allw_raw}")
+            elif allw_raw > 0:
                 self.log("approve", "ERC-1155 sell approval verified ✓")
             else:
-                self.log("approve",
-                         "⚠ ERC-1155 sell approval missing — run: bullpen polymarket approve --yes",
-                         level="warn")
-                for line in text.splitlines():
-                    self.log("approve", f"  {line}", level="warn")
-        except asyncio.TimeoutError:
-            self.log("approve", "Check timed out", level="error")
+                self.log(
+                    "approve",
+                    "⚠ ERC-1155 sell approval missing even after cache refresh — "
+                    "approve the CTF Exchange (setApprovalForAll) before placing SELL orders",
+                    level="warn",
+                )
         except Exception as e:
             self.log("approve", f"check error: {e}", level="warn")
 
@@ -1427,6 +1715,34 @@ class BotEngine:
         kwargs["retry_on_error"] = True
         client = ClobClient(CLOB_HOST, **kwargs)
         client.set_api_creds(client.create_or_derive_api_key())
+        # Pre-warm `__cached_version` — without this, the first order of the
+        # process pays an extra GET /version (~100–200 ms) inside the SDK's
+        # __resolve_version. We're already on the network for set_api_creds,
+        # so the marginal cost here is negligible.
+        try:
+            client.get_version()
+        except Exception:
+            # Non-fatal: __resolve_version's fallback returns 2 on error.
+            pass
+
+        # Wrap client._post so we can time the *actual* HTTP POST to the CLOB
+        # (the network round-trip) separately from the SDK's surrounding work
+        # (signing, cache lookups, header building, retry-wrapper bookkeeping).
+        # _submit_order toggles _http_post_active around its create_and_post_*
+        # call and reads _last_http_post_ms after; outside of that, the wrapper
+        # is a transparent pass-through so other workers using _post (none today)
+        # aren't affected.
+        _orig_post = client._post
+        def _timed_post(*args, **kwargs):  # noqa: ANN001 — match SDK signature
+            if not self._http_post_active:
+                return _orig_post(*args, **kwargs)
+            t0 = time.perf_counter()
+            try:
+                return _orig_post(*args, **kwargs)
+            finally:
+                self._last_http_post_ms = (time.perf_counter() - t0) * 1000.0
+        client._post = _timed_post
+
         self._clob = client
         self.state.clob_authenticated = True
         self.log("clob", "Authenticated ✓")

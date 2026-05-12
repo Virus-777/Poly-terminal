@@ -66,7 +66,9 @@
       "Bash(npx tsc *)",
       "Bash(npm test *)",
       "Bash(npm run *)",
-      "WebFetch(domain:pypi.org)"
+      "WebFetch(domain:pypi.org)",
+      "Bash(ls \"C:\\\\Python314\\\\Lib\\\\site-packages\\\\py_clob_client_v2\")",
+      "Read(//c/Python314/Lib/site-packages/py_clob_client_v2/**)"
     ]
   }
 }

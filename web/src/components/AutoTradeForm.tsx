@@ -9,7 +9,7 @@ export default function AutoTradeForm() {
 
   const remaining = market ? Math.max(0, market.endTs - Date.now() / 1000) : 0;
 
-  async function changeOrderType(t: 'FOK' | 'GTC') {
+  async function changeOrderType(t: 'FAK' | 'GTC') {
     if (t === auto.orderType) return;
     try {
       await api.setAutoConfig({ size: auto.size, order_type: t });
@@ -47,9 +47,9 @@ export default function AutoTradeForm() {
         <select
           className="bg-bg border border-border rounded px-2 py-1"
           value={auto.orderType}
-          onChange={e => changeOrderType(e.target.value as 'FOK' | 'GTC')}
+          onChange={e => changeOrderType(e.target.value as 'FAK' | 'GTC')}
         >
-          <option value="FOK">Market FOK</option>
+          <option value="FAK">Market FAK</option>
           <option value="GTC">Limit GTC</option>
         </select>
       </div>

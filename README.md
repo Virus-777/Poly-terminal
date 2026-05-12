@@ -53,9 +53,9 @@ Two layers, each independently usable:
 | `/api/health`      | GET    | —                                                                             | Liveness + uptime                                   |
 | `/api/state`       | GET    | —                                                                             | Full snapshot (same shape as the WS `snapshot`)     |
 | `/api/auto/toggle` | POST   | `{}` or `{"enabled": bool}`                                                   | Flip `auto.enabled` and broadcast `auto_state`      |
-| `/api/auto/config` | POST   | `{"size": float, "order_type": "FOK"\|"GTC"}`                                | Update the auto-trade size / order type             |
-| `/api/manual/buy`  | POST   | `{"direction": "UP"\|"DOWN", "size_usd": float, "order_type": "FOK"\|"GTC"}` | Place a manual buy at best ask (409 if `auto.busy`) |
-| `/api/manual/sell` | POST   | `{"direction": "UP"\|"DOWN", "shares": float,   "order_type": "FOK"\|"GTC"}` | Place a manual sell at best bid (409 if `auto.busy`)|
+| `/api/auto/config` | POST   | `{"size": float, "order_type": "FAK"\|"GTC"}`                                | Update the auto-trade size / order type             |
+| `/api/manual/buy`  | POST   | `{"direction": "UP"\|"DOWN", "size_usd": float, "order_type": "FAK"\|"GTC"}` | Place a manual buy at best ask (409 if `auto.busy`) |
+| `/api/manual/sell` | POST   | `{"direction": "UP"\|"DOWN", "shares": float,   "order_type": "FAK"\|"GTC"}` | Place a manual sell at best bid (409 if `auto.busy`)|
 
 Manual endpoints return 503 if the CLOB never authenticated (no `PRIVATE_KEY`,
 `py_clob_client` missing, or auth failed) and `STRAT_PAPER_MODE` is off.

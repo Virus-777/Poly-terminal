@@ -65,12 +65,6 @@ PYTH_PRO_BTC_ID   = 1   # numeric pyth_lazer_id for Crypto.BTC/USD
 # Polymarket CLOB conditional outcome balances are in 10^6 raw units (see API errors: balance vs order amount).
 OUTCOME_TOKEN_DECIMALS = 6
 
-POLYGON_RPCS = [
-    "https://rpc.ankr.com/polygon",
-    "https://polygon-bor-rpc.publicnode.com",
-    "https://polygon.llamarpc.com",
-]
-
 # ── Optional CLOB client ──────────────────────────────────────────────────────
 try:
     from py_clob_client_v2 import (
