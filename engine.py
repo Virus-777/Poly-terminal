@@ -349,8 +349,10 @@ class BotEngine:
     async def _place_buy(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, label: str,
+        *, manage_busy: bool = True,
     ) -> tuple[bool, Optional[str], float]:
-        self.state.auto.busy = True
+        if manage_busy:
+            self.state.auto.busy = True
         try:
             m = self.state.market
             T = int(m.end_ts - time.time()) if m else 0
@@ -450,15 +452,19 @@ class BotEngine:
             # returns (skipped paths), success, and failure. Broadcasting in
             # the finally is what unsticks the frontend's `auto.busy` flag,
             # which gates the manual buy/sell buttons.
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
+            # When manage_busy=False the calling dispatcher owns the lock.
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
 
     # ── Place sell ───────────────────────────────────────────────────────────
     async def _place_sell(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, reason: str = "",
+        *, manage_busy: bool = True,
     ) -> tuple[bool, Optional[str], float]:
-        self.state.auto.busy = True
+        if manage_busy:
+            self.state.auto.busy = True
         size = self._cap_sell_shares(token_id, size)
         # Pre-flight: on-chain balance is zero. Tracked holding is stale
         # (unsettled buy, wrong token, or lost state). Clear it so the
@@ -478,8 +484,9 @@ class BotEngine:
                 self.state.auto.inventory.entry_down_price = 0.0
             if self.state.auto.inventory.is_flat():
                 self.state.auto.buy_count = 0
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
             return False, None, 0.0
         m = self.state.market
         T = int(m.end_ts - time.time()) if m else 0
@@ -546,8 +553,10 @@ class BotEngine:
             # Reset busy AND broadcast the final state. Same rationale as
             # _place_buy: without the finally-broadcast, the frontend stays
             # stuck on busy=True and disables the manual buttons forever.
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
+            # When manage_busy=False the calling dispatcher owns the lock.
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
 
     # ── Conditional balance helpers ──────────────────────────────────────────
     def _conditional_balance_shares(self, token_id: str) -> Optional[float]:
@@ -986,14 +995,17 @@ class BotEngine:
 
     async def _fire_complement(self, arb, up_token: str, down_token: str) -> None:
         """Two simultaneous FAK BUYs for a complement-arb opportunity."""
-        size_up   = arb.shares * arb.buy_up_at
-        size_down = arb.shares * arb.buy_down_at
-        await asyncio.gather(
-            self._place_buy("UP",   up_token,   arb.buy_up_at,   size_up,   "FAK", "COMPLEMENT_ARB"),
-            self._place_buy("DOWN", down_token, arb.buy_down_at, size_down, "FAK", "COMPLEMENT_ARB"),
-            return_exceptions=True,
-        )
-        self.state.auto.busy = False
+        try:
+            size_up   = arb.shares * arb.buy_up_at
+            size_down = arb.shares * arb.buy_down_at
+            await asyncio.gather(
+                self._place_buy("UP",   up_token,   arb.buy_up_at,   size_up,   "FAK", "COMPLEMENT_ARB", manage_busy=False),
+                self._place_buy("DOWN", down_token, arb.buy_down_at, size_down, "FAK", "COMPLEMENT_ARB", manage_busy=False),
+                return_exceptions=True,
+            )
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     async def _dispatch_endgame(self, action, market) -> None:
         """Translate one EndgameAction into the engine call."""
@@ -1004,40 +1016,44 @@ class BotEngine:
                 return
             if action.kind == "FAK_SELL":
                 direction = "UP" if action.token == market.up_token else "DOWN"
-                await self._place_sell(direction, action.token, action.price, action.size, "FAK", action.reason)
+                await self._place_sell(direction, action.token, action.price, action.size, "FAK", action.reason, manage_busy=False)
             elif action.kind == "GTC_BUY":
                 direction = "UP" if action.token == market.up_token else "DOWN"
-                await self._place_buy(direction, action.token, action.price, action.size * action.price, "GTC", action.reason)
+                await self._place_buy(direction, action.token, action.price, action.size * action.price, "GTC", action.reason, manage_busy=False)
         finally:
             self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     async def _dispatch_maker_post(self, action, market, spot_now: float) -> None:
         """Translate one maker POST QuoteAction into _place_buy / _place_sell."""
         from strategy_maker import QuoteAction
         from models import OpenOrderTrack
-        assert isinstance(action, QuoteAction)
-        direction = "UP" if action.token == market.up_token else "DOWN"
-        if action.side == "BUY":
-            ok, cid, _fill = await self._place_buy(
-                direction, action.token, action.price, action.price * action.size,
-                "GTC", "MAKER_BID",
-            )
-        else:
-            ok, cid, _fill = await self._place_sell(
-                direction, action.token, action.price, action.size,
-                "GTC", "MAKER_ASK",
-            )
-        if ok and cid:
-            self.state.auto.open_orders_v3[cid] = OpenOrderTrack(
-                client_id=cid,
-                token=action.token,
-                side=action.side,
-                price=action.price,
-                size=action.size,
-                posted_ts=time.time(),
-                spot_at_post=spot_now,
-            )
-        self.state.auto.busy = False
+        try:
+            assert isinstance(action, QuoteAction)
+            direction = "UP" if action.token == market.up_token else "DOWN"
+            if action.side == "BUY":
+                ok, cid, _fill = await self._place_buy(
+                    direction, action.token, action.price, action.price * action.size,
+                    "GTC", "MAKER_BID", manage_busy=False,
+                )
+            else:
+                ok, cid, _fill = await self._place_sell(
+                    direction, action.token, action.price, action.size,
+                    "GTC", "MAKER_ASK", manage_busy=False,
+                )
+            if ok and cid:
+                self.state.auto.open_orders_v3[cid] = OpenOrderTrack(
+                    client_id=cid,
+                    token=action.token,
+                    side=action.side,
+                    price=action.price,
+                    size=action.size,
+                    posted_ts=time.time(),
+                    spot_at_post=spot_now,
+                )
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     async def _cancel_order(self, client_id: str, reason: str) -> bool:
         """Cancel a resting limit order tracked in auto.open_orders_v3.
