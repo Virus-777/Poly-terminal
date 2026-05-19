@@ -85,49 +85,72 @@ def desired_quotes(
 ) -> list[QuoteAction]:
     """Compute the desired quote actions for the current tick.
 
-    Returns a list of QuoteActions. The orchestrator translates each to an
-    engine call (_place_buy / _place_sell / _cancel_order) and reconciles
-    with `current_orders`.
-
-    This basic implementation:
-      - posts a BID on any side we don't currently hold inventory of;
-      - posts an ASK on any side we *do* hold inventory of, at entry+TP.
-    AS inventory skew, extreme-guard and min-book-depth are added in Task 7.
+    Implements:
+      - Avellaneda-Stoikov reservation_price = p_fair − γ × q × σ²
+      - half_spread = BUFFER × σ_T + γ × σ² / 2
+      - Extreme guard: skip when |p_fair − 0.5| > extreme_guard
+      - Min book depth: skip a side if top-of-book size < min_book_depth
+      - Reconcile against current_orders → POST / CANCEL / LEAVE_ALONE
     """
     actions: list[QuoteAction] = []
 
+    # Extreme guard: when the market is one-sided, do not two-sided quote.
+    if abs(p_fair - 0.5) > params.extreme_guard:
+        # Still cancel any existing maker orders so we don't leave stale quotes.
+        for cid in current_orders:
+            actions.append(QuoteAction(kind="CANCEL", client_id=cid))
+        return actions
+
     sigma_T = sigma * math.sqrt(max(T_remaining, 0.0) / 300.0)
-    half_spread = params.buffer * sigma_T
+    q = inventory.net_q()
+    reservation = p_fair - params.gamma * q * (sigma ** 2)
+    half_spread = params.buffer * sigma_T + (params.gamma * (sigma ** 2)) / 2.0
+
+    desired: dict[tuple[str, str], tuple[float, float]] = {}
 
     # UP side
     if inventory.shares_up <= 0:
-        # No UP inventory → consider posting a BID.
-        bid_price = _clip_price(p_fair - half_spread)
-        actions.append(QuoteAction(
-            kind="POST", token=up_token, side="BUY",
-            price=bid_price, size=params.maker_size,
-        ))
+        if book.top_bid_size("UP") >= params.min_book_depth and book.top_ask_size("UP") >= params.min_book_depth:
+            desired[(up_token, "BUY")] = (_clip_price(reservation - half_spread), params.maker_size)
     else:
-        # We hold UP → post an ASK at entry + TP.
-        ask_price = _clip_price(inventory.entry_up_price + params.maker_tp)
-        actions.append(QuoteAction(
-            kind="POST", token=up_token, side="SELL",
-            price=ask_price, size=inventory.shares_up,
-        ))
+        desired[(up_token, "SELL")] = (
+            _clip_price(max(inventory.entry_up_price + params.maker_tp,
+                            reservation + half_spread)),
+            inventory.shares_up,
+        )
 
-    # DOWN side (mirror)
-    p_fair_down = 1.0 - p_fair
+    # DOWN side — mirror around (1 − reservation)
+    reservation_down = 1.0 - reservation
     if inventory.shares_down <= 0:
-        bid_price = _clip_price(p_fair_down - half_spread)
-        actions.append(QuoteAction(
-            kind="POST", token=down_token, side="BUY",
-            price=bid_price, size=params.maker_size,
-        ))
+        if book.top_bid_size("DOWN") >= params.min_book_depth and book.top_ask_size("DOWN") >= params.min_book_depth:
+            desired[(down_token, "BUY")] = (_clip_price(reservation_down - half_spread), params.maker_size)
     else:
-        ask_price = _clip_price(inventory.entry_down_price + params.maker_tp)
+        desired[(down_token, "SELL")] = (
+            _clip_price(max(inventory.entry_down_price + params.maker_tp,
+                            reservation_down + half_spread)),
+            inventory.shares_down,
+        )
+
+    # Reconcile against current_orders. Match existing → desired by (token, side).
+    matched_keys: set[tuple[str, str]] = set()
+    for cid, order in current_orders.items():
+        key = (order.token, order.side)
+        if key not in desired:
+            actions.append(QuoteAction(kind="CANCEL", client_id=cid))
+            continue
+        target_price, _target_size = desired[key]
+        if abs(order.price - target_price) <= params.reprice_threshold:
+            actions.append(QuoteAction(kind="LEAVE_ALONE", client_id=cid))
+            matched_keys.add(key)
+        else:
+            actions.append(QuoteAction(kind="CANCEL", client_id=cid))
+
+    # POST whichever desired entries weren't already matched-and-left-alone.
+    for (token, side), (price, size) in desired.items():
+        if (token, side) in matched_keys:
+            continue
         actions.append(QuoteAction(
-            kind="POST", token=down_token, side="SELL",
-            price=ask_price, size=inventory.shares_down,
+            kind="POST", token=token, side=side, price=price, size=size,
         ))
 
     return actions
