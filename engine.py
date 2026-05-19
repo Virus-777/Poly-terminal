@@ -367,7 +367,7 @@ class BotEngine:
     async def _place_buy(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, label: str,
-    ) -> None:
+    ) -> tuple[bool, Optional[str], float]:
         self.state.auto.busy = True
         try:
             m = self.state.market
@@ -377,10 +377,10 @@ class BotEngine:
             if tgt and bp:
                 if direction == "UP" and bp <= tgt:
                     self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
-                    return
+                    return False, None, 0.0
                 if direction == "DOWN" and bp >= tgt:
                     self.log("auto", f"▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f} [{label}]")
-                    return
+                    return False, None, 0.0
 
             ask_book = self.state.up_asks if direction == "UP" else self.state.down_asks
             available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
@@ -399,7 +399,7 @@ class BotEngine:
                     self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
                 else:
                     self.log("auto", f"▷ BUY {direction} skipped — wallet USDC ${wallet_usdc:.2f} too low")
-                return
+                return False, None, 0.0
 
             self.log(
                 "auto",
@@ -449,6 +449,7 @@ class BotEngine:
                     action="buy", direction=direction, reason=label,
                     price=token_price, size=actual_size, status="failed", error=err,
                 )
+            return ok, err, fill_price
         finally:
             # Always reset busy AND broadcast the final state — covers early
             # returns (skipped paths), success, and failure. Broadcasting in
@@ -461,7 +462,7 @@ class BotEngine:
     async def _place_sell(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, reason: str = "",
-    ) -> None:
+    ) -> tuple[bool, Optional[str], float]:
         self.state.auto.busy = True
         size = self._cap_sell_shares(token_id, size)
         # Pre-flight: on-chain balance is zero. Tracked holding is stale
@@ -482,7 +483,7 @@ class BotEngine:
                 self.state.auto.buy_count = 0
             self.state.auto.busy = False
             self._broadcast_auto_state()
-            return
+            return False, None, 0.0
         m = self.state.market
         T = int(m.end_ts - time.time()) if m else 0
         holding = (self.state.auto.holding_up if direction == "UP"
@@ -539,6 +540,7 @@ class BotEngine:
                     action="sell", direction=direction, reason=reason,
                     price=token_price, size=size, status="failed", error=err,
                 )
+            return ok, err, fill_price
         finally:
             # Reset busy AND broadcast the final state. Same rationale as
             # _place_buy: without the finally-broadcast, the frontend stays
@@ -766,7 +768,7 @@ class BotEngine:
                     f"✓ {side_label} {direction}  size={sz_log}  price={price_log}  "
                     f"id={oid}  status={status}  {lat}"
                 )
-                return True, None, 0.0
+                return True, oid or None, 0.0
 
             except Exception as e:
                 # Make sure the capture flag is cleared if create_and_post_*
@@ -1013,14 +1015,24 @@ class BotEngine:
         assert isinstance(action, QuoteAction)
         direction = "UP" if action.token == market.up_token else "DOWN"
         if action.side == "BUY":
-            await self._place_buy(
+            ok, cid, _fill = await self._place_buy(
                 direction, action.token, action.price, action.price * action.size,
                 "GTC", "MAKER_BID",
             )
         else:
-            await self._place_sell(
+            ok, cid, _fill = await self._place_sell(
                 direction, action.token, action.price, action.size,
                 "GTC", "MAKER_ASK",
+            )
+        if ok and cid:
+            self.state.auto.open_orders_v3[cid] = OpenOrderTrack(
+                client_id=cid,
+                token=action.token,
+                side=action.side,
+                price=action.price,
+                size=action.size,
+                posted_ts=time.time(),
+                spot_at_post=spot_now,
             )
         self.state.auto.busy = False
 
