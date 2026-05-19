@@ -13,28 +13,6 @@ SIG_TYPE     = int(os.getenv("SIG_TYPE", "0"))
 # ── Manual-trade defaults ─────────────────────────────────────────────────────
 AUTO_SIZE_DEFAULT        = float(os.getenv("AUTO_SIZE",                "5.0"))
 
-# ── BUY-moment momentum signal ────────────────────────────────────────────────
-# How far the current BTC price must run ahead of (or behind) the rolling
-# 10-tick average — in USD — before _on_pyth_tick logs a "BUY UP/DOWN MOMENT".
-# The signal also requires the current price to be on the same side of
-# target_price as the move direction.
-MOMENT_THRESHOLD_USD     = float(os.getenv("MOMENT_THRESHOLD_USD",     "5.0"))
-# Per-side cooldown in seconds: once a BUY UP MOMENT fires, suppress further
-# BUY UP MOMENT logs until this many seconds have passed (DOWN side tracked
-# independently).
-MOMENT_COOLDOWN_SEC      = float(os.getenv("MOMENT_COOLDOWN_SEC",      "5.0"))
-# Suppress the signal when the relevant side's top ask (cost to buy a share,
-# in $) already exceeds this. At >$0.95/share the market has priced in the
-# outcome and the trade has almost no upside left.
-MOMENT_MAX_SHARE_PRICE   = float(os.getenv("MOMENT_MAX_SHARE_PRICE",   "0.95"))
-# Suppress the signal when the relevant side's top ask is below this (the
-# "lottery-ticket" floor). A very cheap ask means the market is heavily
-# skewed against that side; at $0.01 you'd lose the entry on settlement.
-MOMENT_MIN_SHARE_PRICE   = float(os.getenv("MOMENT_MIN_SHARE_PRICE",   "0.30"))
-# Take-profit per share (in $) for signal-triggered positions. Sell the
-# held side when its top bid rises this far above entry. 0.08 = +8 ¢/sh.
-MOMENT_TP_PER_SHARE      = float(os.getenv("MOMENT_TP_PER_SHARE",      "0.08"))
-
 # ── Strategy v3 (hybrid maker) ───────────────────────────────────────────────
 # Regime boundaries (all in seconds)
 STRAT_MID_T_MAX_S        = float(os.getenv("STRAT_MID_T_MAX_S",        "240.0"))
