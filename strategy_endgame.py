@@ -6,9 +6,7 @@ EndgameAction outputs into the appropriate engine calls.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from typing import Optional
 
 from models import InventoryState
 from strategy_maker import BookSnapshot
