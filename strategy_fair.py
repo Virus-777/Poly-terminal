@@ -80,3 +80,43 @@ def compute_sigma(history: Sequence[Tuple[float, float]], lookback_s: float) -> 
         return 0.0
     n_ticks_per_window = 300.0 / avg_dt
     return sigma_per_tick * math.sqrt(n_ticks_per_window)
+
+
+# ── Black-Scholes binary fair value ──────────────────────────────────────────
+#
+# A binary option that pays $1 if spot_T > open at T=0 has fair value
+#
+#     p = Φ( ln(spot / open) / σ_T )
+#
+# where σ_T = σ_full_window × sqrt(T_remaining / 300). We assume zero drift
+# (μ = 0) — BTC's 5-minute drift is negligible compared to its 5-minute vol.
+def compute_fair(spot: float, open_price: float, sigma: float, T_remaining: float) -> float:
+    """Black-Scholes binary fair value for the "spot > open at T=0" payoff.
+
+    Args:
+        spot:        current BTC spot.
+        open_price:  BTC at window open (target_price in engine terms).
+        sigma:       σ scaled to a full 300-s window (output of compute_sigma).
+        T_remaining: seconds remaining in the window.
+
+    Returns:
+        p_fair ∈ (0, 1), clipped away from the open endpoints by 1e-7.
+    """
+    if open_price <= 0 or sigma <= 0 or T_remaining <= 0:
+        # Caller must guard against this: when we have no σ or no time left,
+        # there is no continuous fair value — fall through to a step.
+        if spot > open_price:
+            return 1.0 - 1e-7
+        if spot < open_price:
+            return 1e-7
+        return 0.5
+    sigma_T = sigma * math.sqrt(T_remaining / 300.0)
+    if sigma_T <= 0:
+        if spot > open_price:
+            return 1.0 - 1e-7
+        if spot < open_price:
+            return 1e-7
+        return 0.5
+    x = math.log(spot / open_price) / sigma_T
+    p = binary_norm_cdf(x)
+    return min(1.0 - 1e-7, max(1e-7, p))
