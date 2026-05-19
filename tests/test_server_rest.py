@@ -32,9 +32,12 @@ async def test_auto_config_updates_size_and_order_type():
 
 
 @pytest.mark.asyncio
-async def test_manual_buy_rejects_when_clob_unauthenticated():
+async def test_manual_buy_rejects_when_clob_unauthenticated(monkeypatch):
     from server import app, engine
+    monkeypatch.setattr("server.STRAT_PAPER_MODE", False, raising=False)
+    monkeypatch.setattr("config.STRAT_PAPER_MODE", False, raising=False)
     engine._clob = None
+    engine.state.auto.busy = False
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         r = await client.post(

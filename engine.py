@@ -837,7 +837,10 @@ class BotEngine:
         price: float,
         track: list[float],
     ) -> None:
-        """Strategy v3 router. Replaces _check_main_signal (wired in Task 14)."""
+        """Strategy v3 orchestrator. Called every Pyth tick from _on_pyth_tick.
+
+        Priority order: complement-arb → endgame → mid-window maker.
+        """
         from strategy_fair       import compute_fair
         from strategy_maker      import BookSnapshot, MakerParams, desired_quotes
         from strategy_endgame    import EndgameParams, endgame_action
