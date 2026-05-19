@@ -523,6 +523,7 @@ class BotEngine:
                 # In live mode it tracks session-cumulative realized P&L.
                 if entry > 0 and size > 0:
                     self.state.auto.realized_pnl_today += (effective_price - entry) * size
+                    self._maybe_trip_daily_kill()
                 inv = self.state.auto.inventory
                 if direction == "UP":
                     inv.shares_up = max(0.0, inv.shares_up - size)
@@ -853,6 +854,35 @@ class BotEngine:
         if now < auto.pause_until_ts:
             return
 
+        # Single-window kill: if this window's mark-to-realized P&L is below
+        # the threshold, force-flat all inventory and pause until window end.
+        window_pnl = auto.realized_pnl_today - auto.window_entry_balance
+        if window_pnl < -STRAT_SINGLE_WINDOW_KILL:
+            if not auto.inventory.is_flat():
+                self.log(
+                    "auto",
+                    f"SINGLE-WINDOW KILL: pnl=${window_pnl:.2f} < limit=-${STRAT_SINGLE_WINDOW_KILL:.2f}",
+                    "warn",
+                )
+                if auto.inventory.shares_up > 0:
+                    top_bid = max(self.state.up_bids.keys()) if self.state.up_bids else 0.0
+                    if top_bid > 0:
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_sell(
+                            "UP", m.up_token, top_bid, auto.inventory.shares_up,
+                            "FAK", "SINGLE_WINDOW_KILL",
+                        ))
+                if auto.inventory.shares_down > 0:
+                    top_bid = max(self.state.down_bids.keys()) if self.state.down_bids else 0.0
+                    if top_bid > 0:
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_sell(
+                            "DOWN", m.down_token, top_bid, auto.inventory.shares_down,
+                            "FAK", "SINGLE_WINDOW_KILL",
+                        ))
+            auto.pause_until_ts = m.end_ts
+            return
+
         T_remaining = m.end_ts - now
         book = BookSnapshot(
             up_bids=dict(self.state.up_bids),
@@ -953,6 +983,22 @@ class BotEngine:
         # All remaining are LEAVE_ALONE → no-op.
 
     # ── Strategy v3 helpers ──────────────────────────────────────────────────
+    def _maybe_trip_daily_kill(self) -> None:
+        """Set auto.daily_loss_kill_at if realized loss exceeds STRAT_DAILY_LOSS_KILL.
+
+        Idempotent: once tripped, the timestamp is not overwritten.
+        """
+        if self.state.auto.daily_loss_kill_at > 0:
+            return
+        loss = -self.state.auto.realized_pnl_today
+        if loss > STRAT_DAILY_LOSS_KILL:
+            self.state.auto.daily_loss_kill_at = time.time()
+            self.log(
+                "auto",
+                f"DAILY-LOSS KILL: realized=-${loss:.2f} > limit=${STRAT_DAILY_LOSS_KILL:.2f}",
+                "error",
+            )
+
     def _maybe_recompute_sigma(self, now: float) -> float:
         from strategy_fair import compute_sigma
         s = self.state.auto.sigma_state
@@ -1310,6 +1356,19 @@ class BotEngine:
             self.state.down_asks.clear()
             self.state.target_price = 0.0
             self.state.target_ts    = market.end_ts - 300
+            # Consec-loss kill: bookkeep prior window's P&L.
+            prior_window_pnl = self.state.auto.realized_pnl_today - self.state.auto.window_entry_balance
+            if prior_window_pnl < 0:
+                self.state.auto.consec_losing_windows += 1
+            elif prior_window_pnl > 0:
+                self.state.auto.consec_losing_windows = 0
+            if self.state.auto.consec_losing_windows >= STRAT_CONSEC_LOSS_KILL:
+                self.state.auto.pause_until_ts = time.time() + 1800.0
+                self.log(
+                    "auto",
+                    f"CONSEC-LOSS KILL: {self.state.auto.consec_losing_windows} losing windows → pause 30m",
+                    "warn",
+                )
             # Reset strategy v3 state on rotation.
             self.state.auto.inventory        = InventoryState()
             self.state.auto.open_orders_v3   = {}
