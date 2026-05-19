@@ -405,34 +405,36 @@ class BotEngine:
             )
             effective_price = fill_price if fill_price > 0 else token_price
             if ok:
-                shares = round(actual_size / effective_price, 6) if effective_price else 0.0
-                inv = self.state.auto.inventory
-                fills_ts = time.time()
-                if direction == "UP":
-                    total_shares = inv.shares_up + shares
-                    if total_shares > 0:
-                        inv.entry_up_price = (
-                            (inv.entry_up_price * inv.shares_up + effective_price * shares)
-                            / total_shares
-                        )
-                    inv.shares_up = total_shares
-                    inv.entry_up_ts = fills_ts
-                else:
-                    total_shares = inv.shares_down + shares
-                    if total_shares > 0:
-                        inv.entry_down_price = (
-                            (inv.entry_down_price * inv.shares_down + effective_price * shares)
-                            / total_shares
-                        )
-                    inv.shares_down = total_shares
-                    inv.entry_down_ts = fills_ts
-                self.state.auto.buy_count += 1
-                # Bump the on-chain share-balance cache so the immediately
-                # following TP-SELL doesn't pay for a synchronous balance
-                # refetch. The next _worker_positions_loop tick (≤ 2 s)
-                # will reconcile with the authoritative CLOB value.
-                prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
-                self._cond_balance[token_id] = (prior_shares + shares, time.time())
+                gtc_resting = (order_type == "GTC" and fill_price <= 0.0)
+                if not gtc_resting:
+                    shares = round(actual_size / effective_price, 6) if effective_price else 0.0
+                    inv = self.state.auto.inventory
+                    fills_ts = time.time()
+                    if direction == "UP":
+                        total_shares = inv.shares_up + shares
+                        if total_shares > 0:
+                            inv.entry_up_price = (
+                                (inv.entry_up_price * inv.shares_up + effective_price * shares)
+                                / total_shares
+                            )
+                        inv.shares_up = total_shares
+                        inv.entry_up_ts = fills_ts
+                    else:
+                        total_shares = inv.shares_down + shares
+                        if total_shares > 0:
+                            inv.entry_down_price = (
+                                (inv.entry_down_price * inv.shares_down + effective_price * shares)
+                                / total_shares
+                            )
+                        inv.shares_down = total_shares
+                        inv.entry_down_ts = fills_ts
+                    self.state.auto.buy_count += 1
+                    # Bump the on-chain share-balance cache so the immediately
+                    # following TP-SELL doesn't pay for a synchronous balance
+                    # refetch. The next _worker_positions_loop tick (≤ 2 s)
+                    # will reconcile with the authoritative CLOB value.
+                    prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
+                    self._cond_balance[token_id] = (prior_shares + shares, time.time())
                 self._emit_trade(
                     action="buy", direction=direction, reason=label,
                     price=effective_price, size=actual_size, status="confirmed",
