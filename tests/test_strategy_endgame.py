@@ -4,7 +4,9 @@ from models import InventoryState
 from strategy_endgame import (
     EndgameAction,
     EndgameParams,
+    adaptive_exit,
     certain_winner_buy,
+    endgame_action,
     force_flat,
 )
 from strategy_maker import BookSnapshot
@@ -133,3 +135,89 @@ def test_certain_winner_skips_when_ask_too_high():
         up_token="0xUP", down_token="0xDN", params=_params(),
     )
     assert actions == []
+
+
+def test_adaptive_exit_holds_winning_inventory():
+    """We are long UP and BTC moved up — hold to expiry, no action."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.50, entry_up_ts=1000.0)
+    actions = adaptive_exit(
+        spot=101.0, open_price=100.0, sigma=0.005, T_remaining=45.0,
+        book=_book_with_bids(up_bid=0.55), inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert actions == []
+
+
+def test_adaptive_exit_cuts_losing_inventory():
+    """We are long UP but BTC moved down >1σ — FAK out."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.50, entry_up_ts=1000.0)
+    book = BookSnapshot(
+        up_bids={0.30: 100.0}, up_asks={0.32: 100.0},
+        down_bids={0.65: 100.0}, down_asks={0.67: 100.0},
+    )
+    actions = adaptive_exit(
+        spot=99.0, open_price=100.0, sigma=0.005, T_remaining=45.0,
+        book=book, inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert len(actions) == 1
+    assert actions[0].kind == "FAK_SELL"
+    assert actions[0].token == "0xUP"
+    assert actions[0].price == 0.30
+
+
+def test_adaptive_exit_holds_uncertain():
+    """|delta_sigma| < cut threshold → hold."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.50, entry_up_ts=1000.0)
+    actions = adaptive_exit(
+        spot=100.05, open_price=100.0, sigma=0.005, T_remaining=45.0,
+        book=_book_with_bids(up_bid=0.48), inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert actions == []
+
+
+def test_endgame_action_force_flat_priority_at_t_below_force_flat_threshold():
+    """At T ≤ force_flat_t_s, force_flat wins regardless of other rules."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.50, entry_up_ts=1000.0)
+    actions = endgame_action(
+        spot=101.0, open_price=100.0, sigma=0.005, T_remaining=15.0,
+        book=_book_with_bids(up_bid=0.95), inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert len(actions) == 1
+    assert actions[0].kind == "FAK_SELL"
+    assert actions[0].reason == "FORCE_FLAT"
+
+
+def test_endgame_action_routes_certain_winner_when_flat():
+    """30 < T < 60 and no inventory → certain_winner_buy attempted."""
+    inv = InventoryState()
+    book = BookSnapshot(
+        up_bids={0.95: 100.0}, up_asks={0.97: 100.0},
+        down_bids={0.01: 100.0}, down_asks={0.03: 100.0},
+    )
+    actions = endgame_action(
+        spot=101.0, open_price=100.0, sigma=0.005, T_remaining=45.0,
+        book=book, inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert len(actions) == 1
+    assert actions[0].kind == "GTC_BUY"
+    assert actions[0].reason == "CERTAIN_WINNER"
+
+
+def test_endgame_action_routes_adaptive_exit_with_inventory_mid_endgame():
+    """30 < T < 60, holding losing inventory → adaptive_exit cuts."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.50, entry_up_ts=1000.0)
+    book = BookSnapshot(
+        up_bids={0.30: 100.0}, up_asks={0.32: 100.0},
+        down_bids={0.65: 100.0}, down_asks={0.67: 100.0},
+    )
+    actions = endgame_action(
+        spot=99.0, open_price=100.0, sigma=0.005, T_remaining=45.0,
+        book=book, inventory=inv,
+        up_token="0xUP", down_token="0xDN", params=_params(),
+    )
+    assert len(actions) == 1
+    assert actions[0].kind == "FAK_SELL"

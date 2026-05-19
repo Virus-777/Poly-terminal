@@ -94,3 +94,80 @@ def certain_winner_buy(
         price=ask, size=params.endgame_size,
         reason="CERTAIN_WINNER",
     )]
+
+
+def adaptive_exit(
+    *,
+    spot: float,
+    open_price: float,
+    sigma: float,
+    T_remaining: float,
+    book: BookSnapshot,
+    inventory: InventoryState,
+    up_token: str,
+    down_token: str,
+    params: EndgameParams,
+) -> list[EndgameAction]:
+    """Cut adversely-held inventory in mid-endgame; hold winners."""
+    if inventory.is_flat():
+        return []
+    if sigma <= 0 or T_remaining <= 0 or open_price <= 0:
+        return []
+    sigma_T = sigma * math.sqrt(T_remaining / 300.0)
+    if sigma_T <= 0:
+        return []
+    delta_sigma = math.log(spot / open_price) / sigma_T
+    actions: list[EndgameAction] = []
+    # Long UP and delta_sigma is negative beyond cut → cut UP.
+    if inventory.shares_up > 0 and delta_sigma < -params.adaptive_cut_threshold:
+        bid = book.best_bid("UP")
+        if bid > 0:
+            actions.append(EndgameAction(
+                kind="FAK_SELL", token=up_token,
+                price=bid, size=inventory.shares_up,
+                reason="ADAPTIVE_CUT",
+            ))
+    # Long DOWN and delta_sigma is positive beyond cut → cut DOWN.
+    if inventory.shares_down > 0 and delta_sigma > params.adaptive_cut_threshold:
+        bid = book.best_bid("DOWN")
+        if bid > 0:
+            actions.append(EndgameAction(
+                kind="FAK_SELL", token=down_token,
+                price=bid, size=inventory.shares_down,
+                reason="ADAPTIVE_CUT",
+            ))
+    return actions
+
+
+def endgame_action(
+    *,
+    spot: float,
+    open_price: float,
+    sigma: float,
+    T_remaining: float,
+    book: BookSnapshot,
+    inventory: InventoryState,
+    up_token: str,
+    down_token: str,
+    params: EndgameParams,
+) -> list[EndgameAction]:
+    """Top-level endgame router. Force-flat wins at T ≤ force_flat_t_s.
+
+    Otherwise: adaptive_exit on existing inventory, OR certain_winner_buy if flat.
+    """
+    if T_remaining <= params.force_flat_t_s:
+        return force_flat(
+            book=book, inventory=inventory,
+            up_token=up_token, down_token=down_token,
+        )
+    # We are in [force_flat_t_s, endgame_t_s].
+    if not inventory.is_flat():
+        return adaptive_exit(
+            spot=spot, open_price=open_price, sigma=sigma, T_remaining=T_remaining,
+            book=book, inventory=inventory,
+            up_token=up_token, down_token=down_token, params=params,
+        )
+    return certain_winner_buy(
+        spot=spot, open_price=open_price, sigma=sigma, T_remaining=T_remaining,
+        book=book, up_token=up_token, down_token=down_token, params=params,
+    )
