@@ -50,7 +50,32 @@ from config import (
     PYTH_PRO_ENABLED,
     PYTH_PRO_WS_URL,
     SIG_TYPE,
+    STRAT_ADAPTIVE_CUT_THRESHOLD,
+    STRAT_ADVERSE_CANCEL_RATE_KILL,
+    STRAT_ADVERSE_K,
+    STRAT_BUFFER,
+    STRAT_CERTAIN_MAX_PRICE,
+    STRAT_CERTAIN_MIN_PRICE,
+    STRAT_CERTAIN_THRESHOLD,
+    STRAT_COMPLEMENT_MARGIN,
+    STRAT_COMPLEMENT_SIZE,
+    STRAT_CONSEC_LOSS_KILL,
+    STRAT_DAILY_LOSS_KILL,
+    STRAT_ENDGAME_SIZE,
+    STRAT_ENDGAME_T_S,
+    STRAT_EXTREME_GUARD,
+    STRAT_FORCE_FLAT_T_S,
+    STRAT_GAMMA,
+    STRAT_MAKER_SIZE,
+    STRAT_MAKER_TP,
+    STRAT_MAX_QUOTE_AGE_S,
+    STRAT_MID_T_MAX_S,
+    STRAT_MIN_BOOK_DEPTH,
     STRAT_PAPER_MODE,
+    STRAT_REPRICE_THRESHOLD,
+    STRAT_SIGMA_LOOKBACK_S,
+    STRAT_SIGMA_REFRESH_S,
+    STRAT_SINGLE_WINDOW_KILL,
     WALLET_ADDR,
 )
 from models import (
@@ -94,6 +119,13 @@ class AutoState:
     # logic when the v3 orchestrator is active — see _check_strategy).
     inventory:   InventoryState = field(default_factory=InventoryState)
     sigma_state: SigmaState     = field(default_factory=SigmaState)
+    # Strategy v3 risk envelope counters.
+    consec_losing_windows: int   = 0
+    daily_loss:            float = 0.0    # absolute $ of realized loss today
+    daily_loss_kill_at:    float = 0.0    # ts when daily kill triggered (0 = not killed)
+    pause_until_ts:        float = 0.0    # ts when consec-loss pause expires
+    adverse_cancels_min:   list[float] = field(default_factory=list)  # cancel timestamps in trailing 60s
+    window_entry_balance:  float = 0.0    # auto.realized_pnl_today at start of current window
 
 
 @dataclass
@@ -786,6 +818,211 @@ class BotEngine:
                 return False, err, 0.0
 
         return False, "exhausted attempts", 0.0
+
+    # ── Strategy v3 orchestrator ─────────────────────────────────────────────
+    async def _check_strategy(
+        self,
+        now: float,
+        price: float,
+        track: list[float],
+    ) -> None:
+        """Strategy v3 router. Replaces _check_main_signal (wired in Task 14)."""
+        from strategy_fair       import compute_fair
+        from strategy_maker      import BookSnapshot, MakerParams, desired_quotes
+        from strategy_endgame    import EndgameParams, endgame_action
+        from strategy_complement import ComplementParams, complement_opportunity
+
+        m    = self.state.market
+        auto = self.state.auto
+        if m is None or auto.busy:
+            return
+
+        # Risk-envelope short-circuit
+        if auto.daily_loss_kill_at > 0:
+            return
+        if now < auto.pause_until_ts:
+            return
+
+        T_remaining = m.end_ts - now
+        book = BookSnapshot(
+            up_bids=dict(self.state.up_bids),
+            up_asks=dict(self.state.up_asks),
+            down_bids=dict(self.state.down_bids),
+            down_asks=dict(self.state.down_asks),
+        )
+
+        # ── 1. Complement arb (highest priority, every tick) ─────────────
+        comp_params = ComplementParams(
+            margin=STRAT_COMPLEMENT_MARGIN, size=STRAT_COMPLEMENT_SIZE,
+        )
+        arb = complement_opportunity(book, comp_params)
+        if arb is not None:
+            self.log("auto", f"complement arb: cost={arb.buy_up_at + arb.buy_down_at:.4f}", "info")
+            auto.busy = True
+            asyncio.ensure_future(self._fire_complement(arb, m.up_token, m.down_token))
+            return
+
+        # Compute σ once per orchestrator call, with caching.
+        sigma = self._maybe_recompute_sigma(now)
+        target = self.state.target_price
+        if target <= 0:
+            return
+
+        # ── 2. Endgame ────────────────────────────────────────────────────
+        if T_remaining <= STRAT_ENDGAME_T_S:
+            end_params = EndgameParams(
+                endgame_t_s=STRAT_ENDGAME_T_S,
+                force_flat_t_s=STRAT_FORCE_FLAT_T_S,
+                certain_threshold=STRAT_CERTAIN_THRESHOLD,
+                certain_min_price=STRAT_CERTAIN_MIN_PRICE,
+                certain_max_price=STRAT_CERTAIN_MAX_PRICE,
+                endgame_size=STRAT_ENDGAME_SIZE,
+                adaptive_cut_threshold=STRAT_ADAPTIVE_CUT_THRESHOLD,
+            )
+            actions = endgame_action(
+                spot=price, open_price=target, sigma=sigma, T_remaining=T_remaining,
+                book=book, inventory=auto.inventory,
+                up_token=m.up_token, down_token=m.down_token, params=end_params,
+            )
+            # First sweep: cancel all open v3 quotes (we are exiting maker regime).
+            for cid in list(auto.open_orders_v3.keys()):
+                if auto.open_orders_v3[cid].status == "POSTED":
+                    auto.busy = True
+                    asyncio.ensure_future(self._cancel_order(cid, "endgame-sweep"))
+                    return
+            # Then issue the first endgame action.
+            for action in actions:
+                auto.busy = True
+                asyncio.ensure_future(self._dispatch_endgame(action, m))
+                return
+            return
+
+        # ── 3. Mid-window maker ───────────────────────────────────────────
+        if T_remaining > STRAT_MID_T_MAX_S:
+            return   # warmup, no σ history yet
+        maker_params = MakerParams(
+            buffer=STRAT_BUFFER, gamma=STRAT_GAMMA,
+            maker_size=STRAT_MAKER_SIZE, maker_tp=STRAT_MAKER_TP,
+            reprice_threshold=STRAT_REPRICE_THRESHOLD,
+            max_quote_age_s=STRAT_MAX_QUOTE_AGE_S,
+            adverse_k=STRAT_ADVERSE_K,
+            min_book_depth=STRAT_MIN_BOOK_DEPTH,
+            extreme_guard=STRAT_EXTREME_GUARD,
+        )
+        p_fair = compute_fair(price, target, sigma, T_remaining)
+
+        # Adverse-cancel pass (independent of desired_quotes).
+        adverse_cid = self._first_adverse_quote(price, sigma, STRAT_ADVERSE_K)
+        if adverse_cid is not None:
+            self._record_adverse_cancel(now)
+            if self._adverse_cancel_rate(now) >= STRAT_ADVERSE_CANCEL_RATE_KILL:
+                self.log("auto", "adverse-cancel-rate kill: pause 5min", "warn")
+                auto.pause_until_ts = now + 300.0
+            auto.busy = True
+            asyncio.ensure_future(self._cancel_order(adverse_cid, "adverse"))
+            return
+
+        actions = desired_quotes(
+            p_fair=p_fair, book=book, inventory=auto.inventory,
+            sigma=sigma, T_remaining=T_remaining,
+            current_orders=auto.open_orders_v3,
+            up_token=m.up_token, down_token=m.down_token,
+            params=maker_params,
+        )
+        # Process CANCEL first (clean state), then POST. One action per tick.
+        for action in actions:
+            if action.kind == "CANCEL":
+                auto.busy = True
+                asyncio.ensure_future(self._cancel_order(action.client_id, "reprice"))
+                return
+        for action in actions:
+            if action.kind == "POST":
+                auto.busy = True
+                asyncio.ensure_future(self._dispatch_maker_post(action, m, price))
+                return
+        # All remaining are LEAVE_ALONE → no-op.
+
+    # ── Strategy v3 helpers ──────────────────────────────────────────────────
+    def _maybe_recompute_sigma(self, now: float) -> float:
+        from strategy_fair import compute_sigma
+        s = self.state.auto.sigma_state
+        if now - s.last_computed_ts < STRAT_SIGMA_REFRESH_S and s.last_sigma > 0:
+            return s.last_sigma
+        sigma = compute_sigma(list(self.state.spot_history), STRAT_SIGMA_LOOKBACK_S)
+        s.last_computed_ts = now
+        s.last_sigma = sigma
+        s.history_window_s = STRAT_SIGMA_LOOKBACK_S
+        return sigma
+
+    def _first_adverse_quote(self, spot_now: float, sigma: float, k: float) -> str | None:
+        if sigma <= 0:
+            return None
+        threshold = k * sigma * spot_now    # adverse if |Δlog_p| × spot exceeds k×σ×spot
+        for cid, t in self.state.auto.open_orders_v3.items():
+            if t.status != "POSTED":
+                continue
+            if t.spot_at_post <= 0:
+                continue
+            drift = spot_now - t.spot_at_post
+            # BID is adverse when spot dropped (we'd buy too high).
+            # ASK is adverse when spot rose (we'd sell too low).
+            if t.side == "BUY" and -drift > threshold:
+                return cid
+            if t.side == "SELL" and drift > threshold:
+                return cid
+        return None
+
+    def _record_adverse_cancel(self, now: float) -> None:
+        a = self.state.auto.adverse_cancels_min
+        a.append(now)
+        cutoff = now - 60.0
+        while a and a[0] < cutoff:
+            a.pop(0)
+
+    def _adverse_cancel_rate(self, now: float) -> int:
+        self._record_adverse_cancel(now)   # idempotent prune
+        return len(self.state.auto.adverse_cancels_min)
+
+    async def _fire_complement(self, arb, up_token: str, down_token: str) -> None:
+        """Two simultaneous FAK BUYs for a complement-arb opportunity."""
+        size_up   = arb.shares * arb.buy_up_at
+        size_down = arb.shares * arb.buy_down_at
+        await asyncio.gather(
+            self._place_buy("UP",   up_token,   arb.buy_up_at,   size_up,   "FAK", "COMPLEMENT_ARB"),
+            self._place_buy("DOWN", down_token, arb.buy_down_at, size_down, "FAK", "COMPLEMENT_ARB"),
+            return_exceptions=True,
+        )
+        self.state.auto.busy = False
+
+    async def _dispatch_endgame(self, action, market) -> None:
+        """Translate one EndgameAction into the engine call."""
+        from strategy_endgame import EndgameAction
+        assert isinstance(action, EndgameAction)
+        if action.kind == "FAK_SELL":
+            direction = "UP" if action.token == market.up_token else "DOWN"
+            await self._place_sell(direction, action.token, action.price, action.size, "FAK", action.reason)
+        elif action.kind == "GTC_BUY":
+            direction = "UP" if action.token == market.up_token else "DOWN"
+            await self._place_buy(direction, action.token, action.price, action.size * action.price, "GTC", action.reason)
+        self.state.auto.busy = False
+
+    async def _dispatch_maker_post(self, action, market, spot_now: float) -> None:
+        """Translate one maker POST QuoteAction into _place_buy / _place_sell."""
+        from strategy_maker import QuoteAction
+        from models import OpenOrderTrack
+        assert isinstance(action, QuoteAction)
+        direction = "UP" if action.token == market.up_token else "DOWN"
+        if action.side == "BUY":
+            await self._place_buy(
+                direction, action.token, action.price, action.price * action.size,
+                "GTC", "MAKER_BID",
+            )
+        else:
+            await self._place_sell(
+                direction, action.token, action.price, action.size,
+                "GTC", "MAKER_ASK",
+            )
+        self.state.auto.busy = False
 
     async def _cancel_order(self, client_id: str, reason: str) -> bool:
         """Cancel a resting limit order tracked in auto.open_orders_v3.
