@@ -6,6 +6,7 @@ EndgameAction outputs into the appropriate engine calls.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from models import InventoryState
@@ -58,3 +59,38 @@ def force_flat(
                 reason="FORCE_FLAT",
             ))
     return actions
+
+
+def certain_winner_buy(
+    *,
+    spot: float,
+    open_price: float,
+    sigma: float,
+    T_remaining: float,
+    book: BookSnapshot,
+    up_token: str,
+    down_token: str,
+    params: EndgameParams,
+) -> list[EndgameAction]:
+    """Post a GTC limit BUY on the near-certain winning side."""
+    if sigma <= 0 or T_remaining <= 0 or open_price <= 0:
+        return []
+    sigma_T = sigma * math.sqrt(T_remaining / 300.0)
+    if sigma_T <= 0:
+        return []
+    delta_sigma = math.log(spot / open_price) / sigma_T
+    if abs(delta_sigma) <= params.certain_threshold:
+        return []
+    if delta_sigma > 0:
+        winning_token = up_token
+        ask = book.best_ask("UP")
+    else:
+        winning_token = down_token
+        ask = book.best_ask("DOWN")
+    if not (params.certain_min_price <= ask <= params.certain_max_price):
+        return []
+    return [EndgameAction(
+        kind="GTC_BUY", token=winning_token,
+        price=ask, size=params.endgame_size,
+        reason="CERTAIN_WINNER",
+    )]
