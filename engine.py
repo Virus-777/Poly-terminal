@@ -50,9 +50,13 @@ from config import (
     PYTH_PRO_ENABLED,
     PYTH_PRO_WS_URL,
     SIG_TYPE,
+    STRAT_PAPER_MODE,
     WALLET_ADDR,
 )
-from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
+from models import (
+    BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd,
+    OpenOrderTrack, InventoryState, SigmaState,
+)
 
 
 @dataclass
@@ -83,6 +87,13 @@ class AutoState:
     # (paper_balance_init + realized_pnl_today). Intentionally not reset at
     # market-window rotation — it tracks session totals, not per-window.
     realized_pnl_today: float = 0.0
+    # Strategy v3: tracks resting maker quotes by client_id. Independent of
+    # `state.open_orders` (which is the Polymarket positions/open_orders feed).
+    open_orders_v3: dict[str, OpenOrderTrack] = field(default_factory=dict)
+    # Strategy v3 inventory + sigma cache (replaces holding_up/holding_down
+    # logic when the v3 orchestrator is active — see _check_strategy).
+    inventory:   InventoryState = field(default_factory=InventoryState)
+    sigma_state: SigmaState     = field(default_factory=SigmaState)
 
 
 @dataclass
@@ -775,6 +786,40 @@ class BotEngine:
                 return False, err, 0.0
 
         return False, "exhausted attempts", 0.0
+
+    async def _cancel_order(self, client_id: str, reason: str) -> bool:
+        """Cancel a resting limit order tracked in auto.open_orders_v3.
+
+        Returns True on success, False if the order_id is unknown or the
+        remote cancel fails. In paper mode (STRAT_PAPER_MODE=1) the cancel
+        is local-only: we mark the track CANCELLED and return.
+        """
+        track = self.state.auto.open_orders_v3.get(client_id)
+        if track is None:
+            self.log("auto", f"cancel: unknown client_id={client_id}", "warn")
+            return False
+
+        if STRAT_PAPER_MODE:
+            track.status = "CANCELLED"
+            self.log("auto", f"paper-cancel id={client_id} reason={reason}", "info")
+            return True
+
+        if self._clob is None:
+            self.log("auto", "cancel: CLOB not authenticated", "warn")
+            return False
+
+        track.status = "CANCEL_INFLIGHT"
+        t0 = time.time()
+        try:
+            await asyncio.to_thread(self._clob.cancel_order, order_id=client_id)
+        except Exception as e:
+            self.log("auto", f"cancel failed id={client_id}: {e}", "error")
+            track.status = "POSTED"   # roll back optimistic state
+            return False
+        track.status = "CANCELLED"
+        lat_ms = (time.time() - t0) * 1000
+        self.log("auto", f"cancel ok id={client_id} reason={reason} lat={lat_ms:.0f}ms", "info")
+        return True
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
