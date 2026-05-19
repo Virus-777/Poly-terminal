@@ -78,3 +78,53 @@ def _countdown(end_ts: float) -> Tuple[str, str]:
     filled = int(pct * width)
     bar = "█" * filled + "░" * (width - filled)
     return bar, f"{m}:{s:02d}"
+
+
+# ── Strategy v3 state ─────────────────────────────────────────────────────────
+@dataclass
+class OpenOrderTrack:
+    """One resting limit order tracked by the strategy orchestrator.
+
+    `spot_at_post` is the BTC spot at the moment the post was issued.
+    The mid-window maker uses it to evaluate adverse-selection cancellation
+    (cancel when |spot_now − spot_at_post| / σ exceeds STRAT_ADVERSE_K).
+    """
+    client_id:    str
+    token:        str
+    side:         str            # "BUY" | "SELL"
+    price:        float
+    size:         float
+    posted_ts:    float
+    spot_at_post: float
+    status:       str = "POSTED" # "POSTED" | "FILLED" | "CANCELLED" | "CANCEL_INFLIGHT"
+    size_matched_observed: float = 0.0  # last-known size_matched from CLOB poll
+
+
+@dataclass
+class InventoryState:
+    """Net inventory in UP and DOWN tokens, with entry tracking.
+
+    Replaces the holding_up / holding_down singletons in AutoState. The
+    `net_q()` helper is used by the Avellaneda-Stoikov skew term.
+    """
+    shares_up:         float = 0.0
+    shares_down:       float = 0.0
+    entry_up_price:    float = 0.0   # vwap of fills on UP token
+    entry_down_price:  float = 0.0   # vwap of fills on DOWN token
+    entry_up_ts:       float = 0.0
+    entry_down_ts:     float = 0.0
+
+    def is_flat(self) -> bool:
+        return self.shares_up == 0.0 and self.shares_down == 0.0
+
+    def net_q(self) -> float:
+        """Signed inventory imbalance for AS skew. Positive = net-long UP."""
+        return self.shares_up - self.shares_down
+
+
+@dataclass
+class SigmaState:
+    """Cached rolling sigma so we don't recompute every Pyth tick."""
+    last_computed_ts:   float = 0.0
+    last_sigma:         float = 0.0
+    history_window_s:   float = 0.0

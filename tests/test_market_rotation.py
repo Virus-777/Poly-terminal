@@ -1,7 +1,7 @@
 import pytest
 
-from engine import BotEngine, Holding
-from models import BtcMarket
+from engine import BotEngine
+from models import BtcMarket, InventoryState
 
 
 def _make_market() -> BtcMarket:
@@ -23,7 +23,8 @@ async def test_market_rotation_clears_state():
     eng.state.target_price = 78000.0
     eng.state.btc_price    = 78000.0
     eng.state.spot_history.append((1.0, 78000.0))
-    eng.state.auto.holding_up = Holding("UP", "0x1", 0.78, 12.0, "01-15 14:00")
+    import time
+    eng.state.auto.inventory = InventoryState(shares_up=12.0, entry_up_price=0.78, entry_up_ts=time.time())
     eng.state.auto.buy_count  = 2
 
     await eng._on_market_rotation(_make_market())
@@ -35,5 +36,5 @@ async def test_market_rotation_clears_state():
     assert eng.state.target_price == 0.0
     # spot_history is preserved so the chart stays continuous across rotations.
     assert list(eng.state.spot_history) == [(1.0, 78000.0)]
-    assert eng.state.auto.holding_up is None
+    assert eng.state.auto.inventory.is_flat()
     assert eng.state.auto.buy_count  == 0

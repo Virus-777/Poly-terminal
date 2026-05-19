@@ -35,11 +35,6 @@ from config import (
     CLOB_OK,
     ClobClient,
     FUNDER_ADDR,
-    MOMENT_COOLDOWN_SEC,
-    MOMENT_MAX_SHARE_PRICE,
-    MOMENT_MIN_SHARE_PRICE,
-    MOMENT_THRESHOLD_USD,
-    MOMENT_TP_PER_SHARE,
     OpenOrderParams,
     POLY_WS_URL,
     PRIVATE_KEY,
@@ -50,18 +45,38 @@ from config import (
     PYTH_PRO_ENABLED,
     PYTH_PRO_WS_URL,
     SIG_TYPE,
+    STRAT_ADAPTIVE_CUT_THRESHOLD,
+    STRAT_ADVERSE_CANCEL_RATE_KILL,
+    STRAT_ADVERSE_K,
+    STRAT_BUFFER,
+    STRAT_CERTAIN_MAX_PRICE,
+    STRAT_CERTAIN_MIN_PRICE,
+    STRAT_CERTAIN_THRESHOLD,
+    STRAT_COMPLEMENT_MARGIN,
+    STRAT_COMPLEMENT_SIZE,
+    STRAT_CONSEC_LOSS_KILL,
+    STRAT_DAILY_LOSS_KILL,
+    STRAT_ENDGAME_SIZE,
+    STRAT_ENDGAME_T_S,
+    STRAT_EXTREME_GUARD,
+    STRAT_FORCE_FLAT_T_S,
+    STRAT_GAMMA,
+    STRAT_MAKER_SIZE,
+    STRAT_MAKER_TP,
+    STRAT_MAX_QUOTE_AGE_S,
+    STRAT_MID_T_MAX_S,
+    STRAT_MIN_BOOK_DEPTH,
+    STRAT_PAPER_MODE,
+    STRAT_REPRICE_THRESHOLD,
+    STRAT_SIGMA_LOOKBACK_S,
+    STRAT_SIGMA_REFRESH_S,
+    STRAT_SINGLE_WINDOW_KILL,
     WALLET_ADDR,
 )
-from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
-
-
-@dataclass
-class Holding:
-    direction:    str          # "UP" or "DOWN"
-    token:        str
-    entry_price:  float
-    shares:       float
-    ts:           str          # display timestamp, "MM-DD HH:MM"
+from models import (
+    BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd,
+    OpenOrderTrack, InventoryState, SigmaState,
+)
 
 
 @dataclass
@@ -76,13 +91,25 @@ class AutoState:
     order_type:     str   = "FAK"
     busy:           bool  = False
     buy_count:      int   = 0
-    holding_up:     Optional[Holding] = None
-    holding_down:   Optional[Holding] = None
     # Cumulative realized P&L since process start. Updated in _place_sell on
     # successful fills. Drives the paper-balance widget on the frontend
     # (paper_balance_init + realized_pnl_today). Intentionally not reset at
     # market-window rotation — it tracks session totals, not per-window.
     realized_pnl_today: float = 0.0
+    # Strategy v3: tracks resting maker quotes by client_id. Independent of
+    # `state.open_orders` (which is the Polymarket positions/open_orders feed).
+    open_orders_v3: dict[str, OpenOrderTrack] = field(default_factory=dict)
+    # Strategy v3 inventory + sigma cache (replaces holding_up/holding_down
+    # logic when the v3 orchestrator is active — see _check_strategy).
+    inventory:   InventoryState = field(default_factory=InventoryState)
+    sigma_state: SigmaState     = field(default_factory=SigmaState)
+    # Strategy v3 risk envelope counters.
+    consec_losing_windows: int   = 0
+    daily_loss:            float = 0.0    # absolute $ of realized loss today
+    daily_loss_kill_at:    float = 0.0    # ts when daily kill triggered (0 = not killed)
+    pause_until_ts:        float = 0.0    # ts when consec-loss pause expires
+    adverse_cancels_min:   list[float] = field(default_factory=list)  # cancel timestamps in trailing 60s
+    window_entry_balance:  float = 0.0    # auto.realized_pnl_today at start of current window
 
 
 @dataclass
@@ -98,7 +125,7 @@ class EngineState:
     # a JSON array — see `snapshot()` for the deque→list coercion.
     spot_history:     deque[tuple[float, float]] = field(default_factory=deque)   # [(ts, price), ...]
     # Last 10 BTC prices, newest at index 0, oldest at the last position.
-    # Used for the momentum-vs-target signal check in _on_pyth_tick.
+    # Passed to _check_strategy as the `track` argument each tick.
     btc_price_track:  list[float] = field(default_factory=list)
     # ── Connections ─────────────────────────────────────────────────────────
     pyth_connected:      bool = False
@@ -182,8 +209,6 @@ class BotEngine:
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
-        # Per-side cooldown for the BUY UP/DOWN MOMENT signal.
-        self._last_signal_ts: dict[str, float] = {"UP": 0.0, "DOWN": 0.0}
         # Latency-instrumentation handshake between _submit_order and the
         # wrapped client._post (installed in _clob_init_sync). When _submit_order
         # sets _http_post_active=True, every subsequent _post call records its
@@ -324,8 +349,10 @@ class BotEngine:
     async def _place_buy(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, label: str,
-    ) -> None:
-        self.state.auto.busy = True
+        *, manage_busy: bool = True,
+    ) -> tuple[bool, Optional[str], float]:
+        if manage_busy:
+            self.state.auto.busy = True
         try:
             m = self.state.market
             T = int(m.end_ts - time.time()) if m else 0
@@ -334,10 +361,10 @@ class BotEngine:
             if tgt and bp:
                 if direction == "UP" and bp <= tgt:
                     self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
-                    return
+                    return False, None, 0.0
                 if direction == "DOWN" and bp >= tgt:
                     self.log("auto", f"▷ BUY DOWN skipped — BTC ${bp:,.2f} not below target ${tgt:,.2f} [{label}]")
-                    return
+                    return False, None, 0.0
 
             ask_book = self.state.up_asks if direction == "UP" else self.state.down_asks
             available_usdc = sum(p * s for p, s in ask_book.items()) if ask_book else 0.0
@@ -356,7 +383,7 @@ class BotEngine:
                     self.log("auto", f"▷ BUY {direction} skipped — ask liquidity ${available_usdc:.2f} < $1")
                 else:
                     self.log("auto", f"▷ BUY {direction} skipped — wallet USDC ${wallet_usdc:.2f} too low")
-                return
+                return False, None, 0.0
 
             self.log(
                 "auto",
@@ -380,23 +407,36 @@ class BotEngine:
             )
             effective_price = fill_price if fill_price > 0 else token_price
             if ok:
-                shares = round(actual_size / effective_price, 6) if effective_price else 0.0
-                ts_now = datetime.now().strftime("%m-%d %H:%M")
-                holding = Holding(
-                    direction=direction, token=token_id,
-                    entry_price=effective_price, shares=shares, ts=ts_now,
-                )
-                if direction == "UP":
-                    self.state.auto.holding_up = holding
-                else:
-                    self.state.auto.holding_down = holding
-                self.state.auto.buy_count += 1
-                # Bump the on-chain share-balance cache so the immediately
-                # following TP-SELL doesn't pay for a synchronous balance
-                # refetch. The next _worker_positions_loop tick (≤ 2 s)
-                # will reconcile with the authoritative CLOB value.
-                prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
-                self._cond_balance[token_id] = (prior_shares + shares, time.time())
+                gtc_resting = (order_type == "GTC" and fill_price <= 0.0)
+                if not gtc_resting:
+                    shares = round(actual_size / effective_price, 6) if effective_price else 0.0
+                    inv = self.state.auto.inventory
+                    fills_ts = time.time()
+                    if direction == "UP":
+                        total_shares = inv.shares_up + shares
+                        if total_shares > 0:
+                            inv.entry_up_price = (
+                                (inv.entry_up_price * inv.shares_up + effective_price * shares)
+                                / total_shares
+                            )
+                        inv.shares_up = total_shares
+                        inv.entry_up_ts = fills_ts
+                    else:
+                        total_shares = inv.shares_down + shares
+                        if total_shares > 0:
+                            inv.entry_down_price = (
+                                (inv.entry_down_price * inv.shares_down + effective_price * shares)
+                                / total_shares
+                            )
+                        inv.shares_down = total_shares
+                        inv.entry_down_ts = fills_ts
+                    self.state.auto.buy_count += 1
+                    # Bump the on-chain share-balance cache so the immediately
+                    # following TP-SELL doesn't pay for a synchronous balance
+                    # refetch. The next _worker_positions_loop tick (≤ 2 s)
+                    # will reconcile with the authoritative CLOB value.
+                    prior_shares = (self._cond_balance.get(token_id) or (0.0, 0.0))[0]
+                    self._cond_balance[token_id] = (prior_shares + shares, time.time())
                 self._emit_trade(
                     action="buy", direction=direction, reason=label,
                     price=effective_price, size=actual_size, status="confirmed",
@@ -406,20 +446,25 @@ class BotEngine:
                     action="buy", direction=direction, reason=label,
                     price=token_price, size=actual_size, status="failed", error=err,
                 )
+            return ok, err, fill_price
         finally:
             # Always reset busy AND broadcast the final state — covers early
             # returns (skipped paths), success, and failure. Broadcasting in
             # the finally is what unsticks the frontend's `auto.busy` flag,
             # which gates the manual buy/sell buttons.
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
+            # When manage_busy=False the calling dispatcher owns the lock.
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
 
     # ── Place sell ───────────────────────────────────────────────────────────
     async def _place_sell(
         self, direction: str, token_id: str, token_price: float,
         size: float, order_type: str, reason: str = "",
-    ) -> None:
-        self.state.auto.busy = True
+        *, manage_busy: bool = True,
+    ) -> tuple[bool, Optional[str], float]:
+        if manage_busy:
+            self.state.auto.busy = True
         size = self._cap_sell_shares(token_id, size)
         # Pre-flight: on-chain balance is zero. Tracked holding is stale
         # (unsettled buy, wrong token, or lost state). Clear it so the
@@ -428,23 +473,25 @@ class BotEngine:
         if size <= 0:
             self.log(
                 "auto",
-                f"▷ SELL {direction} skipped — on-chain balance is 0 (clearing stale holding)",
+                f"▷ SELL {direction} skipped — on-chain balance is 0 (clearing stale inventory)",
                 level="warn",
             )
             if direction == "UP":
-                self.state.auto.holding_up = None
+                self.state.auto.inventory.shares_up = 0.0
+                self.state.auto.inventory.entry_up_price = 0.0
             else:
-                self.state.auto.holding_down = None
-            if not self.state.auto.holding_up and not self.state.auto.holding_down:
+                self.state.auto.inventory.shares_down = 0.0
+                self.state.auto.inventory.entry_down_price = 0.0
+            if self.state.auto.inventory.is_flat():
                 self.state.auto.buy_count = 0
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
-            return
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
+            return False, None, 0.0
         m = self.state.market
         T = int(m.end_ts - time.time()) if m else 0
-        holding = (self.state.auto.holding_up if direction == "UP"
-                   else self.state.auto.holding_down)
-        entry = holding.entry_price if holding else 0.0
+        inv = self.state.auto.inventory
+        entry = (inv.entry_up_price if direction == "UP" else inv.entry_down_price)
         pnl = (token_price - entry) * size
         self.log(
             "auto",
@@ -476,11 +523,17 @@ class BotEngine:
                 # In live mode it tracks session-cumulative realized P&L.
                 if entry > 0 and size > 0:
                     self.state.auto.realized_pnl_today += (effective_price - entry) * size
+                    self._maybe_trip_daily_kill()
+                inv = self.state.auto.inventory
                 if direction == "UP":
-                    self.state.auto.holding_up = None
+                    inv.shares_up = max(0.0, inv.shares_up - size)
+                    if inv.shares_up == 0:
+                        inv.entry_up_price = 0.0
                 else:
-                    self.state.auto.holding_down = None
-                if not self.state.auto.holding_up and not self.state.auto.holding_down:
+                    inv.shares_down = max(0.0, inv.shares_down - size)
+                    if inv.shares_down == 0:
+                        inv.entry_down_price = 0.0
+                if inv.is_flat():
                     self.state.auto.buy_count = 0
                 # Decrement the cached on-chain share balance. The
                 # _worker_positions_loop refresh will reconcile to the
@@ -496,12 +549,15 @@ class BotEngine:
                     action="sell", direction=direction, reason=reason,
                     price=token_price, size=size, status="failed", error=err,
                 )
+            return ok, err, fill_price
         finally:
             # Reset busy AND broadcast the final state. Same rationale as
             # _place_buy: without the finally-broadcast, the frontend stays
             # stuck on busy=True and disables the manual buttons forever.
-            self.state.auto.busy = False
-            self._broadcast_auto_state()
+            # When manage_busy=False the calling dispatcher owns the lock.
+            if manage_busy:
+                self.state.auto.busy = False
+                self._broadcast_auto_state()
 
     # ── Conditional balance helpers ──────────────────────────────────────────
     def _conditional_balance_shares(self, token_id: str) -> Optional[float]:
@@ -609,12 +665,10 @@ class BotEngine:
         # FAK slippage cap is computed per-attempt from the live WS book
         # (see inside the loop). The pad below is the worst-case price
         # tolerance: 5¢ on top of the current top-of-book for BUY, 5¢
-        # below for SELL. Widened from 3¢ after observing FAK kills during
-        # MOMENT_DOWN/UP signal moves — by the time our HTTP POST reaches
-        # the CLOB (~300–500 ms), market makers have already repriced and
-        # the 3¢ cushion was being cleared on volatile ticks. 5¢ is
-        # ~7–10 % worst-case slippage on a $0.50–0.70 share, which is
-        # still well inside the MOMENT_TP_PER_SHARE = 8¢ profit target.
+        # below for SELL. Widened from 3¢ after observing that by the time
+        # our HTTP POST reaches the CLOB (~300–500 ms), market makers have
+        # already repriced and the 3¢ cushion was being cleared on volatile
+        # ticks. 5¢ is ~7–10 % worst-case slippage on a $0.50–0.70 share.
         SLIP_PAD = 0.05
 
         work_size  = size
@@ -723,7 +777,7 @@ class BotEngine:
                     f"✓ {side_label} {direction}  size={sz_log}  price={price_log}  "
                     f"id={oid}  status={status}  {lat}"
                 )
-                return True, None, 0.0
+                return True, oid or None, 0.0
 
             except Exception as e:
                 # Make sure the capture flag is cleared if create_and_post_*
@@ -775,6 +829,314 @@ class BotEngine:
                 return False, err, 0.0
 
         return False, "exhausted attempts", 0.0
+
+    # ── Strategy v3 orchestrator ─────────────────────────────────────────────
+    async def _check_strategy(
+        self,
+        now: float,
+        price: float,
+        track: list[float],
+    ) -> None:
+        """Strategy v3 orchestrator. Called every Pyth tick from _on_pyth_tick.
+
+        Priority order: complement-arb → endgame → mid-window maker.
+        """
+        from strategy_fair       import compute_fair
+        from strategy_maker      import BookSnapshot, MakerParams, desired_quotes
+        from strategy_endgame    import EndgameParams, endgame_action
+        from strategy_complement import ComplementParams, complement_opportunity
+
+        m    = self.state.market
+        auto = self.state.auto
+        if m is None or auto.busy:
+            return
+
+        # Risk-envelope short-circuit
+        if auto.daily_loss_kill_at > 0:
+            return
+        if now < auto.pause_until_ts:
+            return
+
+        # Single-window kill: if this window's mark-to-realized P&L is below
+        # the threshold, force-flat all inventory and pause until window end.
+        window_pnl = auto.realized_pnl_today - auto.window_entry_balance
+        if window_pnl < -STRAT_SINGLE_WINDOW_KILL:
+            if not auto.inventory.is_flat():
+                self.log(
+                    "auto",
+                    f"SINGLE-WINDOW KILL: pnl=${window_pnl:.2f} < limit=-${STRAT_SINGLE_WINDOW_KILL:.2f}",
+                    "warn",
+                )
+                if auto.inventory.shares_up > 0:
+                    top_bid = max(self.state.up_bids.keys()) if self.state.up_bids else 0.0
+                    if top_bid > 0:
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_sell(
+                            "UP", m.up_token, top_bid, auto.inventory.shares_up,
+                            "FAK", "SINGLE_WINDOW_KILL",
+                        ))
+                if auto.inventory.shares_down > 0:
+                    top_bid = max(self.state.down_bids.keys()) if self.state.down_bids else 0.0
+                    if top_bid > 0:
+                        auto.busy = True
+                        asyncio.ensure_future(self._place_sell(
+                            "DOWN", m.down_token, top_bid, auto.inventory.shares_down,
+                            "FAK", "SINGLE_WINDOW_KILL",
+                        ))
+            auto.pause_until_ts = m.end_ts
+            return
+
+        T_remaining = m.end_ts - now
+        book = BookSnapshot(
+            up_bids=dict(self.state.up_bids),
+            up_asks=dict(self.state.up_asks),
+            down_bids=dict(self.state.down_bids),
+            down_asks=dict(self.state.down_asks),
+        )
+
+        # ── 1. Complement arb (highest priority, every tick) ─────────────
+        comp_params = ComplementParams(
+            margin=STRAT_COMPLEMENT_MARGIN, size=STRAT_COMPLEMENT_SIZE,
+        )
+        arb = complement_opportunity(book, comp_params)
+        if arb is not None:
+            self.log("auto", f"complement arb: cost={arb.buy_up_at + arb.buy_down_at:.4f}", "info")
+            auto.busy = True
+            asyncio.ensure_future(self._fire_complement(arb, m.up_token, m.down_token))
+            return
+
+        # Compute σ once per orchestrator call, with caching.
+        sigma = self._maybe_recompute_sigma(now)
+        target = self.state.target_price
+        if target <= 0:
+            return
+
+        # ── 2. Endgame ────────────────────────────────────────────────────
+        if T_remaining <= STRAT_ENDGAME_T_S:
+            end_params = EndgameParams(
+                endgame_t_s=STRAT_ENDGAME_T_S,
+                force_flat_t_s=STRAT_FORCE_FLAT_T_S,
+                certain_threshold=STRAT_CERTAIN_THRESHOLD,
+                certain_min_price=STRAT_CERTAIN_MIN_PRICE,
+                certain_max_price=STRAT_CERTAIN_MAX_PRICE,
+                endgame_size=STRAT_ENDGAME_SIZE,
+                adaptive_cut_threshold=STRAT_ADAPTIVE_CUT_THRESHOLD,
+            )
+            actions = endgame_action(
+                spot=price, open_price=target, sigma=sigma, T_remaining=T_remaining,
+                book=book, inventory=auto.inventory,
+                up_token=m.up_token, down_token=m.down_token, params=end_params,
+            )
+            # First sweep: cancel all open v3 quotes (we are exiting maker regime).
+            for cid in list(auto.open_orders_v3.keys()):
+                if auto.open_orders_v3[cid].status == "POSTED":
+                    auto.busy = True
+                    asyncio.ensure_future(self._cancel_order(cid, "endgame-sweep"))
+                    return
+            # Then issue the first endgame action.
+            for action in actions:
+                auto.busy = True
+                asyncio.ensure_future(self._dispatch_endgame(action, m))
+                return
+            return
+
+        # ── 3. Mid-window maker ───────────────────────────────────────────
+        if T_remaining > STRAT_MID_T_MAX_S:
+            return   # warmup, no σ history yet
+        maker_params = MakerParams(
+            buffer=STRAT_BUFFER, gamma=STRAT_GAMMA,
+            maker_size=STRAT_MAKER_SIZE, maker_tp=STRAT_MAKER_TP,
+            reprice_threshold=STRAT_REPRICE_THRESHOLD,
+            max_quote_age_s=STRAT_MAX_QUOTE_AGE_S,
+            adverse_k=STRAT_ADVERSE_K,
+            min_book_depth=STRAT_MIN_BOOK_DEPTH,
+            extreme_guard=STRAT_EXTREME_GUARD,
+        )
+        p_fair = compute_fair(price, target, sigma, T_remaining)
+
+        # Adverse-cancel pass (independent of desired_quotes).
+        adverse_cid = self._first_adverse_quote(price, sigma, STRAT_ADVERSE_K)
+        if adverse_cid is not None:
+            self._record_adverse_cancel(now)
+            if self._adverse_cancel_rate(now) >= STRAT_ADVERSE_CANCEL_RATE_KILL:
+                self.log("auto", "adverse-cancel-rate kill: pause 5min", "warn")
+                auto.pause_until_ts = now + 300.0
+            auto.busy = True
+            asyncio.ensure_future(self._cancel_order(adverse_cid, "adverse"))
+            return
+
+        actions = desired_quotes(
+            p_fair=p_fair, book=book, inventory=auto.inventory,
+            sigma=sigma, T_remaining=T_remaining,
+            current_orders=auto.open_orders_v3,
+            up_token=m.up_token, down_token=m.down_token,
+            params=maker_params,
+        )
+        # Process CANCEL first (clean state), then POST. One action per tick.
+        for action in actions:
+            if action.kind == "CANCEL":
+                auto.busy = True
+                asyncio.ensure_future(self._cancel_order(action.client_id, "reprice"))
+                return
+        for action in actions:
+            if action.kind == "POST":
+                auto.busy = True
+                asyncio.ensure_future(self._dispatch_maker_post(action, m, price))
+                return
+        # All remaining are LEAVE_ALONE → no-op.
+
+    # ── Strategy v3 helpers ──────────────────────────────────────────────────
+    def _maybe_trip_daily_kill(self) -> None:
+        """Set auto.daily_loss_kill_at if realized loss exceeds STRAT_DAILY_LOSS_KILL.
+
+        Idempotent: once tripped, the timestamp is not overwritten.
+        """
+        if self.state.auto.daily_loss_kill_at > 0:
+            return
+        loss = -self.state.auto.realized_pnl_today
+        if loss > STRAT_DAILY_LOSS_KILL:
+            self.state.auto.daily_loss_kill_at = time.time()
+            self.log(
+                "auto",
+                f"DAILY-LOSS KILL: realized=-${loss:.2f} > limit=${STRAT_DAILY_LOSS_KILL:.2f}",
+                "error",
+            )
+
+    def _maybe_recompute_sigma(self, now: float) -> float:
+        from strategy_fair import compute_sigma
+        s = self.state.auto.sigma_state
+        if now - s.last_computed_ts < STRAT_SIGMA_REFRESH_S and s.last_sigma > 0:
+            return s.last_sigma
+        sigma = compute_sigma(list(self.state.spot_history), STRAT_SIGMA_LOOKBACK_S)
+        s.last_computed_ts = now
+        s.last_sigma = sigma
+        s.history_window_s = STRAT_SIGMA_LOOKBACK_S
+        return sigma
+
+    def _first_adverse_quote(self, spot_now: float, sigma: float, k: float) -> str | None:
+        if sigma <= 0:
+            return None
+        threshold = k * sigma * spot_now    # adverse if |Δlog_p| × spot exceeds k×σ×spot
+        for cid, t in self.state.auto.open_orders_v3.items():
+            if t.status != "POSTED":
+                continue
+            if t.spot_at_post <= 0:
+                continue
+            drift = spot_now - t.spot_at_post
+            # BID is adverse when spot dropped (we'd buy too high).
+            # ASK is adverse when spot rose (we'd sell too low).
+            if t.side == "BUY" and -drift > threshold:
+                return cid
+            if t.side == "SELL" and drift > threshold:
+                return cid
+        return None
+
+    def _record_adverse_cancel(self, now: float) -> None:
+        a = self.state.auto.adverse_cancels_min
+        a.append(now)
+        cutoff = now - 60.0
+        while a and a[0] < cutoff:
+            a.pop(0)
+
+    def _adverse_cancel_rate(self, now: float) -> int:
+        self._record_adverse_cancel(now)   # idempotent prune
+        return len(self.state.auto.adverse_cancels_min)
+
+    async def _fire_complement(self, arb, up_token: str, down_token: str) -> None:
+        """Two simultaneous FAK BUYs for a complement-arb opportunity."""
+        try:
+            size_up   = arb.shares * arb.buy_up_at
+            size_down = arb.shares * arb.buy_down_at
+            await asyncio.gather(
+                self._place_buy("UP",   up_token,   arb.buy_up_at,   size_up,   "FAK", "COMPLEMENT_ARB", manage_busy=False),
+                self._place_buy("DOWN", down_token, arb.buy_down_at, size_down, "FAK", "COMPLEMENT_ARB", manage_busy=False),
+                return_exceptions=True,
+            )
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
+
+    async def _dispatch_endgame(self, action, market) -> None:
+        """Translate one EndgameAction into the engine call."""
+        from strategy_endgame import EndgameAction
+        try:
+            if not isinstance(action, EndgameAction):
+                self.log("auto", f"endgame: unknown action {action}", "error")
+                return
+            if action.kind == "FAK_SELL":
+                direction = "UP" if action.token == market.up_token else "DOWN"
+                await self._place_sell(direction, action.token, action.price, action.size, "FAK", action.reason, manage_busy=False)
+            elif action.kind == "GTC_BUY":
+                direction = "UP" if action.token == market.up_token else "DOWN"
+                await self._place_buy(direction, action.token, action.price, action.size * action.price, "GTC", action.reason, manage_busy=False)
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
+
+    async def _dispatch_maker_post(self, action, market, spot_now: float) -> None:
+        """Translate one maker POST QuoteAction into _place_buy / _place_sell."""
+        from strategy_maker import QuoteAction
+        from models import OpenOrderTrack
+        try:
+            assert isinstance(action, QuoteAction)
+            direction = "UP" if action.token == market.up_token else "DOWN"
+            if action.side == "BUY":
+                ok, cid, _fill = await self._place_buy(
+                    direction, action.token, action.price, action.price * action.size,
+                    "GTC", "MAKER_BID", manage_busy=False,
+                )
+            else:
+                ok, cid, _fill = await self._place_sell(
+                    direction, action.token, action.price, action.size,
+                    "GTC", "MAKER_ASK", manage_busy=False,
+                )
+            if ok and cid:
+                self.state.auto.open_orders_v3[cid] = OpenOrderTrack(
+                    client_id=cid,
+                    token=action.token,
+                    side=action.side,
+                    price=action.price,
+                    size=action.size,
+                    posted_ts=time.time(),
+                    spot_at_post=spot_now,
+                )
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
+
+    async def _cancel_order(self, client_id: str, reason: str) -> bool:
+        """Cancel a resting limit order tracked in auto.open_orders_v3.
+
+        Returns True on success, False if the order_id is unknown or the
+        remote cancel fails. In paper mode (STRAT_PAPER_MODE=1) the cancel
+        is local-only: we mark the track CANCELLED and return.
+        """
+        track = self.state.auto.open_orders_v3.get(client_id)
+        if track is None:
+            self.log("auto", f"cancel: unknown client_id={client_id}", "warn")
+            return False
+
+        if STRAT_PAPER_MODE:
+            track.status = "CANCELLED"
+            self.log("auto", f"paper-cancel id={client_id} reason={reason}", "info")
+            return True
+
+        if self._clob is None:
+            self.log("auto", "cancel: CLOB not authenticated", "warn")
+            return False
+
+        track.status = "CANCEL_INFLIGHT"
+        t0 = time.time()
+        try:
+            await asyncio.to_thread(self._clob.cancel_order, order_id=client_id)
+        except Exception as e:
+            self.log("auto", f"cancel failed id={client_id}: {e}", "error")
+            track.status = "POSTED"   # roll back optimistic state
+            return False
+        track.status = "CANCELLED"
+        lat_ms = (time.time() - t0) * 1000
+        self.log("auto", f"cancel ok id={client_id} reason={reason} lat={lat_ms:.0f}ms", "info")
+        return True
 
     # ── Worker: Pyth SSE price feed ──────────────────────────────────────────
     async def _worker_pyth(self) -> None:
@@ -900,83 +1262,7 @@ class BotEngine:
             "data": {"price": price, "prev": prev},
         })
 
-        # Momentum-vs-target signal + auto-trade. Fire when the current price
-        # has run away from the last-10 average by ≥ MOMENT_THRESHOLD_USD in
-        # the same direction as the side of the target line we're on.
-        #
-        # Order of checks per tick (each gated by `auto.busy` to avoid
-        # piling actions while an order is in flight):
-        #   1. Take-profit on any open holding (top bid ≥ entry + TP).
-        #   2. Skip the rest if we already hold a side (single-position rule).
-        #   3. Buy on signal — log + ensure_future(_place_buy).
-        m    = self.state.market
-        auto = self.state.auto
-        if auto.busy or m is None:
-            return
-
-        # ── 1. Take-profit on any open holding ───────────────────────────
-        # Claim auto.busy synchronously *before* ensure_future, so the next
-        # tick (which may run before the scheduled coroutine actually starts)
-        # sees busy=True and skips. Otherwise multiple ticks at @50ms can all
-        # see busy=False/holding=set and pile up duplicate sells before the
-        # first one clears the holding.
-        if auto.holding_up is not None:
-            top_up_bid = max(self.state.up_bids.keys()) if self.state.up_bids else 0.0
-            if top_up_bid > 0 and (top_up_bid - auto.holding_up.entry_price) >= MOMENT_TP_PER_SHARE:
-                auto.busy = True
-                asyncio.ensure_future(self._place_sell(
-                    "UP", auto.holding_up.token, top_up_bid,
-                    auto.holding_up.shares, "FAK", "MOMENT_TP",
-                ))
-                return
-        elif auto.holding_down is not None:
-            top_dn_bid = max(self.state.down_bids.keys()) if self.state.down_bids else 0.0
-            if top_dn_bid > 0 and (top_dn_bid - auto.holding_down.entry_price) >= MOMENT_TP_PER_SHARE:
-                auto.busy = True
-                asyncio.ensure_future(self._place_sell(
-                    "DOWN", auto.holding_down.token, top_dn_bid,
-                    auto.holding_down.shares, "FAK", "MOMENT_TP",
-                ))
-                return
-
-        # ── 2. Single-position rule: no buys while either side is held ───
-        if auto.holding_up is not None or auto.holding_down is not None:
-            return
-
-        # ── 3. Buy on signal ─────────────────────────────────────────────
-        avg_price_in_track = sum(track) / len(track)
-        target = self.state.target_price
-        if target > 0:
-            diff = price - avg_price_in_track
-            if diff >= MOMENT_THRESHOLD_USD and price > target:
-                up_ask = min(self.state.up_asks.keys()) if self.state.up_asks else 0.0
-                # Range gate: reject deeply-skewed asks on either side.
-                # MIN floor blocks "lottery-ticket" entries (mostly-priced-out
-                # outcomes); MAX ceiling blocks "no-upside" entries.
-                if MOMENT_MIN_SHARE_PRICE <= up_ask < MOMENT_MAX_SHARE_PRICE:
-                    if now - self._last_signal_ts["UP"] >= MOMENT_COOLDOWN_SEC:
-                        self.log("signal", f"THIS IS BUY UP MOMENT: {up_ask:.3f}")
-                        self._last_signal_ts["UP"] = now
-                        # Claim the busy slot synchronously (see TP-sell
-                        # comment above) — without this, two ticks within
-                        # the same loop iteration can both see busy=False
-                        # and queue duplicate buys.
-                        auto.busy = True
-                        asyncio.ensure_future(self._place_buy(
-                            "UP", m.up_token, up_ask, auto.size, "FAK",
-                            f"MOMENT_UP {up_ask:.3f}",
-                        ))
-            elif diff <= -MOMENT_THRESHOLD_USD and price < target:
-                dn_ask = min(self.state.down_asks.keys()) if self.state.down_asks else 0.0
-                if MOMENT_MIN_SHARE_PRICE <= dn_ask < MOMENT_MAX_SHARE_PRICE:
-                    if now - self._last_signal_ts["DOWN"] >= MOMENT_COOLDOWN_SEC:
-                        self.log("signal", f"THIS IS BUY DOWN MOMENT: {dn_ask:.3f}")
-                        self._last_signal_ts["DOWN"] = now
-                        auto.busy = True
-                        asyncio.ensure_future(self._place_buy(
-                            "DOWN", m.down_token, dn_ask, auto.size, "FAK",
-                            f"MOMENT_DOWN {dn_ask:.3f}",
-                        ))
+        asyncio.ensure_future(self._check_strategy(now, price, track))
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
@@ -1022,46 +1308,48 @@ class BotEngine:
             # realized) — same behavior as the prior strategy code.
             btc_price    = self.state.btc_price
             target_price = self.state.target_price
-            holdings = []
-            if self.state.auto.holding_up is not None:
-                holdings.append(self.state.auto.holding_up)
-            if self.state.auto.holding_down is not None:
-                holdings.append(self.state.auto.holding_down)
-            for holding in holdings:
+            inv          = self.state.auto.inventory
+            # Settle any open inventory positions before clearing them.
+            for direction, shares, entry_price in (
+                ("UP",   inv.shares_up,   inv.entry_up_price),
+                ("DOWN", inv.shares_down, inv.entry_down_price),
+            ):
+                if shares <= 0:
+                    continue
                 if target_price <= 0.0:
                     self.log(
                         "auto",
-                        f"⏰ {holding.direction} resolved but target_price=0 "
-                        f"— skipping P&L credit (entry={holding.entry_price:.3f}, "
-                        f"shares={holding.shares:.2f})",
+                        f"⏰ {direction} resolved but target_price=0 "
+                        f"— skipping P&L credit (entry={entry_price:.3f}, "
+                        f"shares={shares:.2f})",
                         level="warn",
                     )
                     continue
                 # Polymarket resolves UP=YES on BTC_END >= BTC_START (ties go to UP).
-                if holding.direction == "UP":
+                if direction == "UP":
                     settle_value_per_share = 1.0 if btc_price >= target_price else 0.0
                 else:  # DOWN
                     settle_value_per_share = 1.0 if btc_price < target_price else 0.0
-                pnl_usd = (settle_value_per_share - holding.entry_price) * holding.shares
+                pnl_usd = (settle_value_per_share - entry_price) * shares
                 self.state.auto.realized_pnl_today += pnl_usd
                 outcome = "WIN" if settle_value_per_share > 0.0 else "LOSS"
                 self.log(
                     "auto",
-                    f"⏰ {holding.direction} resolved {outcome} "
-                    f"entry={holding.entry_price:.3f} pnl={pnl_usd:+.2f}",
+                    f"⏰ {direction} resolved {outcome} "
+                    f"entry={entry_price:.3f} pnl={pnl_usd:+.2f}",
                 )
                 self.log_trade(
-                    f"⏰ {holding.direction} resolved {outcome}  "
-                    f"entry={holding.entry_price:.3f}  "
+                    f"⏰ {direction} resolved {outcome}  "
+                    f"entry={entry_price:.3f}  "
                     f"settle={settle_value_per_share:.0f}  "
                     f"pnl={pnl_usd:+.2f}"
                 )
                 self._emit_trade(
                     action="sell",
-                    direction=holding.direction,
+                    direction=direction,
                     reason="Resolution",
                     price=settle_value_per_share,
-                    size=holding.shares,
+                    size=shares,
                     status="confirmed",
                 )
 
@@ -1071,10 +1359,25 @@ class BotEngine:
             self.state.down_asks.clear()
             self.state.target_price = 0.0
             self.state.target_ts    = market.end_ts - 300
-            # Reset manual-trade position state on rotation.
-            self.state.auto.holding_up   = None
-            self.state.auto.holding_down = None
-            self.state.auto.buy_count    = 0
+            # Consec-loss kill: bookkeep prior window's P&L.
+            prior_window_pnl = self.state.auto.realized_pnl_today - self.state.auto.window_entry_balance
+            if prior_window_pnl < 0:
+                self.state.auto.consec_losing_windows += 1
+            elif prior_window_pnl > 0:
+                self.state.auto.consec_losing_windows = 0
+            if self.state.auto.consec_losing_windows >= STRAT_CONSEC_LOSS_KILL:
+                self.state.auto.pause_until_ts = time.time() + 1800.0
+                self.log(
+                    "auto",
+                    f"CONSEC-LOSS KILL: {self.state.auto.consec_losing_windows} losing windows → pause 30m",
+                    "warn",
+                )
+            # Reset strategy v3 state on rotation.
+            self.state.auto.inventory        = InventoryState()
+            self.state.auto.open_orders_v3   = {}
+            self.state.auto.sigma_state      = SigmaState()
+            self.state.auto.window_entry_balance = self.state.auto.realized_pnl_today
+            self.state.auto.buy_count        = 0
             # Drop cached on-chain share counts for the previous window's
             # tokens — they were settled at rotation, so any cached value
             # is meaningless. _worker_positions_loop will repopulate for
@@ -1482,6 +1785,10 @@ class BotEngine:
                 "ts":   time.time(),
                 "data": {"orders": [self._open_order_to_dict(o) for o in orders]},
             })
+            try:
+                self._reconcile_open_orders_v3(raw)
+            except Exception as e:
+                self.log("auto", f"reconcile_open_orders_v3 failed: {e}", "error")
         except Exception as e:
             # status_code=None marks transient transport errors (DNS hiccup,
             # connection reset, brief timeout) — they recover on the next 10s
@@ -1490,6 +1797,81 @@ class BotEngine:
             if "status_code=None" in msg:
                 return
             self.log("clob", f"Orders refresh error: {e}", level="warn")
+
+    def _reconcile_open_orders_v3(self, raw_orders: list[dict]) -> None:
+        """Reconcile auto.open_orders_v3 against CLOB get_open_orders snapshot.
+
+        For each tracked OpenOrderTrack:
+          - If the CLOB no longer reports it: assume fully matched or
+            externally cancelled. Drop the entry.
+          - Else: compute delta = current_size_matched - track.size_matched_observed.
+            For BUY: shares_credit = delta / price; add to inventory.shares_<side>,
+            update VWAP entry.
+            For SELL: shares_debit = delta (size_matched is in shares for sells);
+            decrement inventory.shares_<side>, clear entry_price if zero.
+
+        size_matched semantics (per Polymarket CLOB API):
+          - BUY: size_matched is USDC amount matched (price × shares).
+          - SELL: size_matched is shares matched.
+        """
+        by_id = {o.get("id", ""): o for o in raw_orders if o.get("id")}
+        m = self.state.market
+        if m is None:
+            return
+        for cid in list(self.state.auto.open_orders_v3.keys()):
+            track = self.state.auto.open_orders_v3[cid]
+            o = by_id.get(cid)
+            if o is None:
+                # The CLOB no longer reports this order. Either fully filled
+                # or externally cancelled. Drop the tracker; do not infer
+                # additional fill (the last delta we observed was already
+                # credited; if the final tail filled we'd miss it but the
+                # next _refresh_cond_balance pass will reconcile via the
+                # on-chain CONDITIONAL balance).
+                track.status = "FILLED"
+                del self.state.auto.open_orders_v3[cid]
+                continue
+            cur_size_matched = float(o.get("size_matched", 0))
+            delta = cur_size_matched - track.size_matched_observed
+            if delta > 0:
+                inv = self.state.auto.inventory
+                is_up = (track.token == m.up_token)
+                if track.side == "BUY":
+                    shares_credit = round(delta / track.price, 6) if track.price > 0 else 0.0
+                    if is_up:
+                        total = inv.shares_up + shares_credit
+                        if total > 0:
+                            inv.entry_up_price = (
+                                (inv.entry_up_price * inv.shares_up + track.price * shares_credit)
+                                / total
+                            )
+                        inv.shares_up = total
+                        inv.entry_up_ts = time.time()
+                    else:
+                        total = inv.shares_down + shares_credit
+                        if total > 0:
+                            inv.entry_down_price = (
+                                (inv.entry_down_price * inv.shares_down + track.price * shares_credit)
+                                / total
+                            )
+                        inv.shares_down = total
+                        inv.entry_down_ts = time.time()
+                else:  # SELL — delta is in shares
+                    shares_debit = delta
+                    if is_up:
+                        inv.shares_up = max(0.0, inv.shares_up - shares_debit)
+                        if inv.shares_up == 0:
+                            inv.entry_up_price = 0.0
+                    else:
+                        inv.shares_down = max(0.0, inv.shares_down - shares_debit)
+                        if inv.shares_down == 0:
+                            inv.entry_down_price = 0.0
+            track.size_matched_observed = cur_size_matched
+            # Fully filled?
+            original_size = float(o.get("original_size", 0))
+            if original_size > 0 and cur_size_matched >= original_size:
+                track.status = "FILLED"
+                del self.state.auto.open_orders_v3[cid]
 
     def _refresh_balance(self) -> None:
         # Authoritative balance source is py-clob-client's `get_balance_allowance`.

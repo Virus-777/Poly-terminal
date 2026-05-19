@@ -1,4 +1,5 @@
-from engine import AutoState, EngineState, Holding
+from engine import AutoState, EngineState
+from models import InventoryState
 
 
 def test_engine_state_defaults():
@@ -26,11 +27,11 @@ def test_auto_state_defaults():
     assert a.order_type == "FAK"
     assert a.busy is False
     assert a.buy_count == 0
-    assert a.holding_up is None
-    assert a.holding_down is None
+    assert a.inventory.is_flat()
 
 
-def test_holding_construction():
-    h = Holding(direction="UP", token="0xabc", entry_price=0.78, shares=12.5, ts="01-15 14:32")
-    assert h.direction == "UP"
-    assert h.shares == 12.5
+def test_inventory_state_construction():
+    inv = InventoryState(shares_up=12.5, entry_up_price=0.78)
+    assert inv.shares_up == 12.5
+    assert inv.entry_up_price == 0.78
+    assert not inv.is_flat()
