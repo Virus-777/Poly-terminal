@@ -14,6 +14,7 @@ def test_open_order_track_defaults():
         spot_at_post=104000.0,
     )
     assert t.status == "POSTED"
+    assert t.size_matched_observed == 0.0
 
 
 def test_inventory_state_defaults():

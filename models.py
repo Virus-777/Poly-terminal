@@ -97,6 +97,7 @@ class OpenOrderTrack:
     posted_ts:    float
     spot_at_post: float
     status:       str = "POSTED" # "POSTED" | "FILLED" | "CANCELLED" | "CANCEL_INFLIGHT"
+    size_matched_observed: float = 0.0  # last-known size_matched from CLOB poll
 
 
 @dataclass

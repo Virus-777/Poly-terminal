@@ -1707,6 +1707,10 @@ class BotEngine:
                 "ts":   time.time(),
                 "data": {"orders": [self._open_order_to_dict(o) for o in orders]},
             })
+            try:
+                self._reconcile_open_orders_v3(raw)
+            except Exception as e:
+                self.log("auto", f"reconcile_open_orders_v3 failed: {e}", "error")
         except Exception as e:
             # status_code=None marks transient transport errors (DNS hiccup,
             # connection reset, brief timeout) — they recover on the next 10s
@@ -1715,6 +1719,81 @@ class BotEngine:
             if "status_code=None" in msg:
                 return
             self.log("clob", f"Orders refresh error: {e}", level="warn")
+
+    def _reconcile_open_orders_v3(self, raw_orders: list[dict]) -> None:
+        """Reconcile auto.open_orders_v3 against CLOB get_open_orders snapshot.
+
+        For each tracked OpenOrderTrack:
+          - If the CLOB no longer reports it: assume fully matched or
+            externally cancelled. Drop the entry.
+          - Else: compute delta = current_size_matched - track.size_matched_observed.
+            For BUY: shares_credit = delta / price; add to inventory.shares_<side>,
+            update VWAP entry.
+            For SELL: shares_debit = delta (size_matched is in shares for sells);
+            decrement inventory.shares_<side>, clear entry_price if zero.
+
+        size_matched semantics (per Polymarket CLOB API):
+          - BUY: size_matched is USDC amount matched (price × shares).
+          - SELL: size_matched is shares matched.
+        """
+        by_id = {o.get("id", ""): o for o in raw_orders if o.get("id")}
+        m = self.state.market
+        if m is None:
+            return
+        for cid in list(self.state.auto.open_orders_v3.keys()):
+            track = self.state.auto.open_orders_v3[cid]
+            o = by_id.get(cid)
+            if o is None:
+                # The CLOB no longer reports this order. Either fully filled
+                # or externally cancelled. Drop the tracker; do not infer
+                # additional fill (the last delta we observed was already
+                # credited; if the final tail filled we'd miss it but the
+                # next _refresh_cond_balance pass will reconcile via the
+                # on-chain CONDITIONAL balance).
+                track.status = "FILLED"
+                del self.state.auto.open_orders_v3[cid]
+                continue
+            cur_size_matched = float(o.get("size_matched", 0))
+            delta = cur_size_matched - track.size_matched_observed
+            if delta > 0:
+                inv = self.state.auto.inventory
+                is_up = (track.token == m.up_token)
+                if track.side == "BUY":
+                    shares_credit = round(delta / track.price, 6) if track.price > 0 else 0.0
+                    if is_up:
+                        total = inv.shares_up + shares_credit
+                        if total > 0:
+                            inv.entry_up_price = (
+                                (inv.entry_up_price * inv.shares_up + track.price * shares_credit)
+                                / total
+                            )
+                        inv.shares_up = total
+                        inv.entry_up_ts = time.time()
+                    else:
+                        total = inv.shares_down + shares_credit
+                        if total > 0:
+                            inv.entry_down_price = (
+                                (inv.entry_down_price * inv.shares_down + track.price * shares_credit)
+                                / total
+                            )
+                        inv.shares_down = total
+                        inv.entry_down_ts = time.time()
+                else:  # SELL — delta is in shares
+                    shares_debit = delta
+                    if is_up:
+                        inv.shares_up = max(0.0, inv.shares_up - shares_debit)
+                        if inv.shares_up == 0:
+                            inv.entry_up_price = 0.0
+                    else:
+                        inv.shares_down = max(0.0, inv.shares_down - shares_debit)
+                        if inv.shares_down == 0:
+                            inv.entry_down_price = 0.0
+            track.size_matched_observed = cur_size_matched
+            # Fully filled?
+            original_size = float(o.get("original_size", 0))
+            if original_size > 0 and cur_size_matched >= original_size:
+                track.status = "FILLED"
+                del self.state.auto.open_orders_v3[cid]
 
     def _refresh_balance(self) -> None:
         # Authoritative balance source is py-clob-client's `get_balance_allowance`.
