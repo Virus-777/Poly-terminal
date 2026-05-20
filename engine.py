@@ -255,13 +255,20 @@ class BotEngine:
     def _simulate_paper_fill(
         self, *, side: str, direction: str,
         requested_usd: Optional[float], requested_shares: Optional[float],
+        limit_price: Optional[float] = None,
+        order_type: str = "FAK",
     ) -> tuple[bool, Optional[str], float]:
-        """Walk the visible book to estimate a realistic FOK fill.
+        """Walk the visible book to estimate a realistic fill.
 
-        Returns (ok, err, avg_fill_price). avg_fill_price is 0.0 on failure.
+        Returns (ok, err, avg_fill_price). avg_fill_price is 0.0 on failure
+        or on a GTC order that's resting on the book without crossing.
 
-        BUY: walks ask book ascending; consume until consumed_usd >= requested_usd.
-        SELL: walks bid book descending; consume until consumed_shares >= requested_shares.
+        For GTC orders:
+          - BUY with limit_price < best_ask: rests, returns (True, None, 0.0).
+          - SELL with limit_price > best_bid: rests, returns (True, None, 0.0).
+          - Else: crosses spread, walks book up to limit (taker behavior).
+
+        For FAK orders: walks book regardless of limit (taker semantics).
 
         Failure modes (all return ok=False):
           - "no_liq"           — book is empty
@@ -273,11 +280,18 @@ class BotEngine:
             levels = sorted(book.items(), key=lambda kv: kv[0])             # asks ascending
             if not levels:
                 return False, "no_liq", 0.0
+            best_ask = levels[0][0]
+            # GTC that doesn't cross: order rests on book; no fill yet.
+            if order_type == "GTC" and limit_price is not None and limit_price < best_ask:
+                return True, None, 0.0
             if requested_usd is None:
                 raise ValueError("BUY requires requested_usd")
             target_usd = float(requested_usd)
             consumed_usd, consumed_shares = 0.0, 0.0
             for price, shares_at_level in levels:
+                # Respect the limit price: don't walk past it.
+                if limit_price is not None and price > limit_price:
+                    break
                 level_usd = price * shares_at_level
                 remaining_usd = target_usd - consumed_usd
                 if remaining_usd <= level_usd:
@@ -288,8 +302,12 @@ class BotEngine:
                 consumed_usd += level_usd
                 consumed_shares += shares_at_level
             else:
+                # Walked all levels without breaking — check if we got enough.
+                if consumed_usd < target_usd:
+                    return False, "insufficient_liq", 0.0
+            if consumed_shares <= 0:
                 return False, "insufficient_liq", 0.0
-            avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+            avg_price = consumed_usd / consumed_shares
             return True, None, avg_price
 
         # SELL
@@ -297,11 +315,18 @@ class BotEngine:
         levels = sorted(book.items(), key=lambda kv: kv[0], reverse=True)   # bids descending
         if not levels:
             return False, "no_liq", 0.0
+        best_bid = levels[0][0]
+        # GTC that doesn't cross: order rests.
+        if order_type == "GTC" and limit_price is not None and limit_price > best_bid:
+            return True, None, 0.0
         if requested_shares is None:
             raise ValueError("SELL requires requested_shares")
         target_shares = float(requested_shares)
         consumed_usd, consumed_shares = 0.0, 0.0
         for price, shares_at_level in levels:
+            # Respect the limit price: don't walk past it (downward for SELLs).
+            if limit_price is not None and price < limit_price:
+                break
             remaining_shares = target_shares - consumed_shares
             if remaining_shares <= shares_at_level:
                 consumed_shares += remaining_shares
@@ -310,8 +335,11 @@ class BotEngine:
             consumed_shares += shares_at_level
             consumed_usd += shares_at_level * price
         else:
+            if consumed_shares < target_shares:
+                return False, "insufficient_liq", 0.0
+        if consumed_shares <= 0:
             return False, "insufficient_liq", 0.0
-        avg_price = consumed_usd / consumed_shares if consumed_shares > 0 else 0.0
+        avg_price = consumed_usd / consumed_shares
         return True, None, avg_price
 
     # ── Auto-trade flag flippers (no strategy attached) ──────────────────────
@@ -666,6 +694,8 @@ class BotEngine:
                 side=side, direction=direction,
                 requested_usd=(size if side == _BUY else None),
                 requested_shares=(size if side == _SELL else None),
+                limit_price=price,
+                order_type=order_type,
             )
             if not ok:
                 self.log("auto", f"📝 PAPER {side_label} {direction} FAILED — {err}")
