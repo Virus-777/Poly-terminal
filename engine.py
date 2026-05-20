@@ -387,7 +387,18 @@ class BotEngine:
             T = int(m.end_ts - time.time()) if m else 0
             bp  = self.state.btc_price
             tgt = self.state.target_price
-            if tgt and bp:
+            # Legacy momentum preflight: skip the buy when BTC is on the wrong
+            # side of target. This is a holdover from the v2 momentum strategy
+            # — irrelevant for v3 maker (which uses extreme_guard) and for
+            # complement-arb (which is directionless). Only apply for legacy
+            # labels and explicit operator labels.
+            _STRATEGY_V3_LABELS = {
+                "MAKER_BID", "MAKER_ASK",
+                "COMPLEMENT_ARB",
+                "CERTAIN_WINNER",
+                "FORCE_FLAT", "ADAPTIVE_CUT", "SINGLE_WINDOW_KILL",
+            }
+            if tgt and bp and label not in _STRATEGY_V3_LABELS:
                 if direction == "UP" and bp <= tgt:
                     self.log("auto", f"▷ BUY UP skipped — BTC ${bp:,.2f} not above target ${tgt:,.2f} [{label}]")
                     return False, None, 0.0
@@ -426,7 +437,13 @@ class BotEngine:
             from config import _BUY
             price_arg: Optional[float] = None
             if order_type == "GTC":
-                price_arg = min(ask_book.keys()) if ask_book else token_price
+                # Use the caller's intended limit price (token_price), NOT the
+                # best ask. The v3 maker strategy posts GTC bids deliberately
+                # below the ask (capped by STRAT_MAKER_TICK); overriding to
+                # best_ask would convert every maker post into a crossing
+                # taker order, defeating the maker design and silently paying
+                # taker fees.
+                price_arg = token_price
             self.log_trade(
                 f"→ BUY {direction}  @ {token_price:.3f}  size=${actual_size:.2f}  "
                 f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
@@ -541,8 +558,12 @@ class BotEngine:
         from config import _SELL, STRAT_PAPER_MODE
         price_arg: Optional[float] = None
         if order_type == "GTC":
-            book = self.state.up_bids if direction == "UP" else self.state.down_bids
-            price_arg = max(book.keys()) if book else token_price
+            # Use the caller's intended limit price (token_price), NOT the
+            # best bid. Same reasoning as _place_buy: the v3 maker strategy
+            # posts GTC asks deliberately above the bid (capped by
+            # STRAT_MAKER_TICK); overriding to best_bid would silently
+            # convert every maker SELL into a crossing taker order.
+            price_arg = token_price
         try:
             if STRAT_PAPER_MODE:
                 ok, err, fill_price = self._submit_order(
