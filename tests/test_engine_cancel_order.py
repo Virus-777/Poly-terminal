@@ -7,8 +7,13 @@ from models import OpenOrderTrack
 
 
 @pytest.mark.asyncio
-async def test_cancel_order_paper_mode_marks_cancelled(monkeypatch):
-    """In paper mode, _cancel_order updates status and returns True."""
+async def test_cancel_order_paper_mode_removes_from_open_orders(monkeypatch):
+    """In paper mode, _cancel_order removes the entry from open_orders_v3.
+
+    Removing (not just status=CANCELLED) is required so the orchestrator's
+    reconcile loop in desired_quotes doesn't iterate the entry next tick
+    and emit another CANCEL on it (infinite loop in paper mode).
+    """
     monkeypatch.setattr("engine.STRAT_PAPER_MODE", True)
     eng = BotEngine()
     track = OpenOrderTrack(
@@ -19,7 +24,8 @@ async def test_cancel_order_paper_mode_marks_cancelled(monkeypatch):
 
     ok = await eng._cancel_order("cid-1", "test")
     assert ok is True
-    assert eng.state.auto.open_orders_v3["cid-1"].status == "CANCELLED"
+    assert "cid-1" not in eng.state.auto.open_orders_v3
+    assert track.status == "CANCELLED"
 
 
 @pytest.mark.asyncio

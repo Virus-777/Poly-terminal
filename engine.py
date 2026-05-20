@@ -1213,6 +1213,10 @@ class BotEngine:
 
         if STRAT_PAPER_MODE:
             track.status = "CANCELLED"
+            # Remove from open_orders_v3 so the orchestrator's reconcile loop
+            # in desired_quotes doesn't iterate this entry and emit another
+            # CANCEL on it (which would loop forever in paper mode).
+            self.state.auto.open_orders_v3.pop(client_id, None)
             self.log("auto", f"paper-cancel id={client_id} reason={reason}", "info")
             return True
 
@@ -1229,6 +1233,9 @@ class BotEngine:
             track.status = "POSTED"   # roll back optimistic state
             return False
         track.status = "CANCELLED"
+        # Same reasoning as paper mode: drop the entry so the reconcile loop
+        # doesn't keep emitting CANCEL on an order the CLOB has already removed.
+        self.state.auto.open_orders_v3.pop(client_id, None)
         lat_ms = (time.time() - t0) * 1000
         self.log("auto", f"cancel ok id={client_id} reason={reason} lat={lat_ms:.0f}ms", "info")
         return True
