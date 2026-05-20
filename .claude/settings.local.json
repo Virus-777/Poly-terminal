@@ -68,7 +68,8 @@
       "Bash(npm run *)",
       "WebFetch(domain:pypi.org)",
       "Bash(ls \"C:\\\\Python314\\\\Lib\\\\site-packages\\\\py_clob_client_v2\")",
-      "Read(//c/Python314/Lib/site-packages/py_clob_client_v2/**)"
+      "Read(//c/Python314/Lib/site-packages/py_clob_client_v2/**)",
+      "WebFetch(domain:kaustubhpatange.medium.com)"
     ]
   }
 }
