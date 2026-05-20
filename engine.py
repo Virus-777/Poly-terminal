@@ -493,37 +493,47 @@ class BotEngine:
         T = int(m.end_ts - time.time()) if m else 0
         inv = self.state.auto.inventory
         entry = (inv.entry_up_price if direction == "UP" else inv.entry_down_price)
-        pnl = (token_price - entry) * size
         self.log(
             "auto",
             f"◀ SELL {direction}" + (f" [{reason}]" if reason else "")
-            + f"  entry={entry:.3f} → sell={token_price:.3f}"
-            f"  PnL≈${pnl:+.2f}  T={T}s"
+            + f"  entry={entry:.3f} → sell={token_price:.3f} ATTEMPT  T={T}s"
         )
         self._emit_trade(
             action="sell", direction=direction, reason=reason,
             price=token_price, size=size, status="submitted",
         )
-        from config import _SELL
+        from config import _SELL, STRAT_PAPER_MODE
         price_arg: Optional[float] = None
         if order_type == "GTC":
             book = self.state.up_bids if direction == "UP" else self.state.down_bids
             price_arg = max(book.keys()) if book else token_price
-        self.log_trade(
-            f"→ SELL {direction}  entry={entry:.3f}  sell={token_price:.3f}  "
-            f"PnL≈${pnl:+.2f}  T={T}s"
-        )
         try:
-            ok, err, fill_price = await asyncio.to_thread(
-                self._submit_order, token_id, direction, order_type, price_arg, size, _SELL,
-            )
+            if STRAT_PAPER_MODE:
+                ok, err, fill_price = self._submit_order(
+                    token_id, direction, order_type, price_arg, size, _SELL,
+                )
+            else:
+                ok, err, fill_price = await asyncio.to_thread(
+                    self._submit_order, token_id, direction, order_type, price_arg, size, _SELL,
+                )
             effective_price = fill_price if fill_price > 0 else token_price
             if ok:
+                actual_pnl = (effective_price - entry) * size if entry > 0 else 0.0
+                self.log(
+                    "auto",
+                    f"◀ SELL {direction}" + (f" [{reason}]" if reason else "")
+                    + f"  entry={entry:.3f} → fill={effective_price:.3f}"
+                    f"  PnL=${actual_pnl:+.2f}  T={T}s"
+                )
+                self.log_trade(
+                    f"→ SELL {direction}  entry={entry:.3f}  fill={effective_price:.3f}  "
+                    f"PnL=${actual_pnl:+.2f}  T={T}s"
+                )
                 # Accrue realized P&L on this fill. Drives the paper-balance
                 # widget on the frontend (paper_balance_init + realized_pnl_today).
                 # In live mode it tracks session-cumulative realized P&L.
                 if entry > 0 and size > 0:
-                    self.state.auto.realized_pnl_today += (effective_price - entry) * size
+                    self.state.auto.realized_pnl_today += actual_pnl
                     self._maybe_trip_daily_kill()
                 inv = self.state.auto.inventory
                 if direction == "UP":
