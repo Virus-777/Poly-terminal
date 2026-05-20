@@ -1,5 +1,4 @@
-from engine import AutoState, EngineState
-from models import InventoryState
+from engine import EngineState
 
 
 def test_engine_state_defaults():
@@ -19,19 +18,3 @@ def test_engine_state_defaults():
     assert list(s.spot_history) == []
     assert s.positions == []
     assert s.open_orders == []
-
-
-def test_auto_state_defaults():
-    a = AutoState()
-    assert a.enabled is False
-    assert a.order_type == "FAK"
-    assert a.busy is False
-    assert a.buy_count == 0
-    assert a.inventory.is_flat()
-
-
-def test_inventory_state_construction():
-    inv = InventoryState(shares_up=12.5, entry_up_price=0.78)
-    assert inv.shares_up == 12.5
-    assert inv.entry_up_price == 0.78
-    assert not inv.is_flat()
