@@ -403,9 +403,17 @@ class BotEngine:
                 f"→ BUY {direction}  @ {token_price:.3f}  size=${actual_size:.2f}  "
                 f"liq=${available_usdc:.2f}  T={T}s  [{label}]"
             )
-            ok, err, fill_price = await asyncio.to_thread(
-                self._submit_order, token_id, direction, order_type, price_arg, actual_size, _BUY,
-            )
+            if STRAT_PAPER_MODE:
+                # Paper mode short-circuit is pure-Python (no blocking I/O);
+                # mirror _place_sell and call directly to avoid an unnecessary
+                # thread hop that breaks deterministic test ordering.
+                ok, err, fill_price = self._submit_order(
+                    token_id, direction, order_type, price_arg, actual_size, _BUY,
+                )
+            else:
+                ok, err, fill_price = await asyncio.to_thread(
+                    self._submit_order, token_id, direction, order_type, price_arg, actual_size, _BUY,
+                )
             effective_price = fill_price if fill_price > 0 else token_price
             if ok:
                 gtc_resting = (order_type == "GTC" and fill_price <= 0.0)
