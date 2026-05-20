@@ -1176,11 +1176,18 @@ class BotEngine:
             assert isinstance(action, QuoteAction)
             direction = "UP" if action.token == market.up_token else "DOWN"
             if action.side == "BUY":
+                # action.size for BUY is in USDC (set to params.maker_size, which
+                # is documented as "$ per resting quote"). _place_buy takes size
+                # in USDC, so pass it directly — do NOT multiply by price.
+                # (Old code had `action.price * action.size` which double-
+                # converted, shrinking a $5 desired quote into a $2.75 actual.)
                 ok, cid, _fill = await self._place_buy(
-                    direction, action.token, action.price, action.price * action.size,
+                    direction, action.token, action.price, action.size,
                     "GTC", "MAKER_BID", manage_busy=False,
                 )
             else:
+                # action.size for SELL is in shares (set to inventory.shares_<side>).
+                # _place_sell takes size in shares, so pass directly.
                 ok, cid, _fill = await self._place_sell(
                     direction, action.token, action.price, action.size,
                     "GTC", "MAKER_ASK", manage_busy=False,
