@@ -15,7 +15,7 @@ def _calm_params() -> MakerParams:
     return MakerParams(
         buffer=2.0, gamma=0.1, maker_size=5.0, maker_tp=0.02,
         reprice_threshold=0.005, max_quote_age_s=30.0, adverse_k=1.5,
-        min_book_depth=20.0, extreme_guard=0.45,
+        min_book_depth=20.0, extreme_guard=0.45, maker_tick=0.01,
     )
 
 
@@ -166,3 +166,91 @@ def test_reconcile_leave_alone_when_price_matches():
     )
     leaves = [a for a in actions if a.kind == "LEAVE_ALONE" and a.client_id == "abc"]
     assert leaves
+
+
+def _calm_params_with_tick(tick: float = 0.01) -> MakerParams:
+    return MakerParams(
+        buffer=2.0, gamma=0.1, maker_size=5.0, maker_tp=0.02,
+        reprice_threshold=0.005, max_quote_age_s=30.0, adverse_k=1.5,
+        min_book_depth=20.0, extreme_guard=0.45, maker_tick=tick,
+    )
+
+
+def test_bid_capped_below_best_ask_when_model_wants_to_cross():
+    """When reservation - half_spread > best_ask, cap the BID at best_ask - tick.
+
+    This is the root-cause fix for the 22:45-08:25 paper run where the maker
+    was posting BIDs at 0.60+ against best_ask of 0.54, instantly becoming a
+    taker on every order.
+    """
+    inv = InventoryState()
+    book = BookSnapshot(
+        up_bids={0.48: 100.0}, up_asks={0.54: 100.0},
+        down_bids={0.48: 100.0}, down_asks={0.54: 100.0},
+    )
+    # With p_fair=0.65 and a small sigma, raw desired bid is ~0.65 > best_ask 0.54
+    actions = desired_quotes(
+        p_fair=0.65, book=book, inventory=inv,
+        sigma=0.001, T_remaining=150.0, current_orders={},
+        up_token="0xUP", down_token="0xDN", params=_calm_params_with_tick(),
+    )
+    up_bid = next(a for a in actions if a.kind == "POST" and a.token == "0xUP" and a.side == "BUY")
+    # Capped at best_ask - tick = 0.54 - 0.01 = 0.53
+    assert abs(up_bid.price - 0.53) < 1e-9, f"expected 0.53, got {up_bid.price}"
+
+
+def test_bid_uses_model_price_when_below_cap():
+    """When reservation - half_spread < best_ask - tick, use the model price."""
+    inv = InventoryState()
+    book = BookSnapshot(
+        up_bids={0.48: 100.0}, up_asks={0.54: 100.0},
+        down_bids={0.48: 100.0}, down_asks={0.54: 100.0},
+    )
+    # With p_fair=0.50, raw desired bid ≈ 0.50 - small ≈ 0.48-0.49 < 0.53 cap
+    actions = desired_quotes(
+        p_fair=0.50, book=book, inventory=inv,
+        sigma=0.001, T_remaining=150.0, current_orders={},
+        up_token="0xUP", down_token="0xDN", params=_calm_params_with_tick(),
+    )
+    up_bid = next(a for a in actions if a.kind == "POST" and a.token == "0xUP" and a.side == "BUY")
+    # Model price < cap → use model price
+    assert up_bid.price < 0.53
+
+
+def test_ask_floored_above_best_bid_when_holding_inventory():
+    """When holding UP and the desired ASK would be at/below best_bid, floor at best_bid + tick."""
+    inv = InventoryState(shares_up=10.0, entry_up_price=0.45, entry_up_ts=1000.0)
+    book = BookSnapshot(
+        up_bids={0.55: 100.0}, up_asks={0.60: 100.0},
+        down_bids={0.40: 100.0}, down_asks={0.45: 100.0},
+    )
+    # entry + maker_tp = 0.45 + 0.02 = 0.47 (below best_bid 0.55)
+    # reservation + half_spread depends on inventory skew; with q=10, gamma=0.1, sigma=0.001:
+    # gamma * q * sigma^2 = 0.1 * 10 * 1e-6 = 1e-6 (negligible)
+    # reservation ≈ p_fair = 0.50; half_spread ≈ 0.001
+    # max(0.47, 0.501) = 0.501 — still below best_bid 0.55
+    actions = desired_quotes(
+        p_fair=0.50, book=book, inventory=inv,
+        sigma=0.001, T_remaining=150.0, current_orders={},
+        up_token="0xUP", down_token="0xDN", params=_calm_params_with_tick(),
+    )
+    up_ask = next(a for a in actions if a.kind == "POST" and a.token == "0xUP" and a.side == "SELL")
+    # Floored at best_bid + tick = 0.55 + 0.01 = 0.56
+    assert abs(up_ask.price - 0.56) < 1e-9, f"expected 0.56, got {up_ask.price}"
+
+
+def test_bid_skipped_when_cap_would_be_below_clip_minimum():
+    """If best_ask - tick <= 0.01 (the price floor), skip posting on that side."""
+    inv = InventoryState()
+    book = BookSnapshot(
+        up_bids={0.005: 100.0}, up_asks={0.01: 100.0},  # essentially priced-out side
+        down_bids={0.95: 100.0}, down_asks={0.99: 100.0},
+    )
+    actions = desired_quotes(
+        p_fair=0.50, book=book, inventory=inv,
+        sigma=0.001, T_remaining=150.0, current_orders={},
+        up_token="0xUP", down_token="0xDN", params=_calm_params_with_tick(),
+    )
+    # UP side should not have a POST action — the cap (0.01 - 0.01 = 0.00) is below the floor.
+    up_posts = [a for a in actions if a.kind == "POST" and a.token == "0xUP"]
+    assert up_posts == []

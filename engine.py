@@ -62,6 +62,7 @@ from config import (
     STRAT_FORCE_FLAT_T_S,
     STRAT_GAMMA,
     STRAT_MAKER_SIZE,
+    STRAT_MAKER_TICK,
     STRAT_MAKER_TP,
     STRAT_MAX_QUOTE_AGE_S,
     STRAT_MID_T_MAX_S,
@@ -951,6 +952,7 @@ class BotEngine:
             adverse_k=STRAT_ADVERSE_K,
             min_book_depth=STRAT_MIN_BOOK_DEPTH,
             extreme_guard=STRAT_EXTREME_GUARD,
+            maker_tick=STRAT_MAKER_TICK,
         )
         p_fair = compute_fair(price, target, sigma, T_remaining)
 

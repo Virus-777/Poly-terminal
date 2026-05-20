@@ -54,6 +54,7 @@ class MakerParams:
     adverse_k:         float
     min_book_depth:    float
     extreme_guard:     float
+    maker_tick:        float
 
 
 @dataclass
@@ -111,25 +112,59 @@ def desired_quotes(
     # UP side
     if inventory.shares_up <= 0:
         if book.top_bid_size("UP") >= params.min_book_depth and book.top_ask_size("UP") >= params.min_book_depth:
-            desired[(up_token, "BUY")] = (_clip_price(reservation - half_spread), params.maker_size)
+            raw_bid = reservation - half_spread
+            best_ask_up = book.best_ask("UP")
+            # Cap: don't cross the spread. If raw model price would cross,
+            # post one tick inside the best ask (top-of-book maker). Otherwise
+            # use the model price.
+            if best_ask_up > 0:
+                cap = best_ask_up - params.maker_tick
+                bid_price = min(raw_bid, cap)
+            else:
+                bid_price = raw_bid
+            clipped = _clip_price(bid_price)
+            # Skip if the cap forced us below the price floor (0.01).
+            if clipped > 0.01 and clipped < 0.99:
+                desired[(up_token, "BUY")] = (clipped, params.maker_size)
     else:
-        desired[(up_token, "SELL")] = (
-            _clip_price(max(inventory.entry_up_price + params.maker_tp,
-                            reservation + half_spread)),
-            inventory.shares_up,
-        )
+        raw_ask = max(inventory.entry_up_price + params.maker_tp, reservation + half_spread)
+        best_bid_up = book.best_bid("UP")
+        # Floor: don't cross the spread. If raw model price would cross,
+        # post one tick inside the best bid. Otherwise use the model price.
+        if best_bid_up > 0:
+            floor = best_bid_up + params.maker_tick
+            ask_price = max(raw_ask, floor)
+        else:
+            ask_price = raw_ask
+        clipped = _clip_price(ask_price)
+        if clipped > 0.01 and clipped < 0.99:
+            desired[(up_token, "SELL")] = (clipped, inventory.shares_up)
 
-    # DOWN side — mirror around (1 − reservation)
+    # DOWN side — mirror
     reservation_down = 1.0 - reservation
     if inventory.shares_down <= 0:
         if book.top_bid_size("DOWN") >= params.min_book_depth and book.top_ask_size("DOWN") >= params.min_book_depth:
-            desired[(down_token, "BUY")] = (_clip_price(reservation_down - half_spread), params.maker_size)
+            raw_bid = reservation_down - half_spread
+            best_ask_down = book.best_ask("DOWN")
+            if best_ask_down > 0:
+                cap = best_ask_down - params.maker_tick
+                bid_price = min(raw_bid, cap)
+            else:
+                bid_price = raw_bid
+            clipped = _clip_price(bid_price)
+            if clipped > 0.01 and clipped < 0.99:
+                desired[(down_token, "BUY")] = (clipped, params.maker_size)
     else:
-        desired[(down_token, "SELL")] = (
-            _clip_price(max(inventory.entry_down_price + params.maker_tp,
-                            reservation_down + half_spread)),
-            inventory.shares_down,
-        )
+        raw_ask = max(inventory.entry_down_price + params.maker_tp, reservation_down + half_spread)
+        best_bid_down = book.best_bid("DOWN")
+        if best_bid_down > 0:
+            floor = best_bid_down + params.maker_tick
+            ask_price = max(raw_ask, floor)
+        else:
+            ask_price = raw_ask
+        clipped = _clip_price(ask_price)
+        if clipped > 0.01 and clipped < 0.99:
+            desired[(down_token, "SELL")] = (clipped, inventory.shares_down)
 
     # Reconcile against current_orders. Match existing → desired by (token, side).
     matched_keys: set[tuple[str, str]] = set()

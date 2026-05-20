@@ -33,6 +33,7 @@ STRAT_MAX_QUOTE_AGE_S    = float(os.getenv("STRAT_MAX_QUOTE_AGE_S",     "30.0"))
 STRAT_ADVERSE_K          = float(os.getenv("STRAT_ADVERSE_K",            "1.5"))
 STRAT_MIN_BOOK_DEPTH     = float(os.getenv("STRAT_MIN_BOOK_DEPTH",      "20.0"))
 STRAT_EXTREME_GUARD      = float(os.getenv("STRAT_EXTREME_GUARD",        "0.45"))
+STRAT_MAKER_TICK         = float(os.getenv("STRAT_MAKER_TICK",           "0.01"))
 
 # Endgame params
 STRAT_CERTAIN_THRESHOLD   = float(os.getenv("STRAT_CERTAIN_THRESHOLD",    "2.0"))
