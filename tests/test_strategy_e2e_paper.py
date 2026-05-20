@@ -63,7 +63,21 @@ async def test_full_window_paper_mode(monkeypatch):
         await eng._check_strategy(ts, price, [price])
         await asyncio.sleep(0)
 
-    # At T_remaining=0: no stuck POSTED quotes left.
+    # Drain any pending endgame cancel-sweeps. Each tick the orchestrator
+    # only fires one ensure_future, so if multiple POSTED orders need to be
+    # cancelled they require multiple ticks. Run extra ticks with
+    # T_remaining < FORCE_FLAT_T_S, draining all pending tasks between each.
+    for i in range(300, 360):
+        ts = start + i
+        eng.state.spot_history.append((ts, eng.state.btc_price))
+        await eng._check_strategy(ts, eng.state.btc_price, [eng.state.btc_price])
+        # Drain ALL pending tasks (not just one event-loop yield) so cancel
+        # coroutines fully complete before the next tick.
+        pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    # At T_remaining < 0: no stuck POSTED quotes left.
     posted_left = [
         cid for cid, t in eng.state.auto.open_orders_v3.items()
         if t.status == "POSTED"

@@ -210,6 +210,8 @@ class BotEngine:
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
+        # Paper-mode synthetic client_id sequence — see _submit_order paper branch.
+        self._paper_oid_seq: int = 0
         # Latency-instrumentation handshake between _submit_order and the
         # wrapped client._post (installed in _clob_init_sync). When _submit_order
         # sets _http_post_active=True, every subsequent _post call records its
@@ -723,9 +725,17 @@ class BotEngine:
                 self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  FAILED ({err})")
                 return False, err, 0.0
 
-            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} avg_fill={avg_price:.4f}")
+            # Synthesize a client_id so the v3 orchestrator can register and
+            # later reconcile/cancel this paper order. Without a non-None oid
+            # _dispatch_maker_post would skip the OpenOrderTrack registration
+            # and every Pyth tick would re-post the same resting bid forever
+            # (the reconcile loop in desired_quotes wouldn't see it as an
+            # existing order and would emit POST again).
+            paper_oid = f"paper-{int(time.time() * 1000)}-{self._paper_oid_seq}"
+            self._paper_oid_seq += 1
+            self.log("auto", f"📝 PAPER {side_label} {direction} size={sz_log} avg_fill={avg_price:.4f} id={paper_oid}")
             self.log_trade(f"📝 PAPER {side_label} {direction}  size={sz_log}  avg_fill={avg_price:.4f}")
-            return True, None, avg_price
+            return True, paper_oid, avg_price
 
         if self._clob is None:
             msg = "CLOB not authenticated – cannot place order"
@@ -1001,7 +1011,7 @@ class BotEngine:
             for cid in list(auto.open_orders_v3.keys()):
                 if auto.open_orders_v3[cid].status == "POSTED":
                     auto.busy = True
-                    asyncio.ensure_future(self._cancel_order(cid, "endgame-sweep"))
+                    asyncio.ensure_future(self._fire_cancel(cid, "endgame-sweep"))
                     return
             # Then issue the first endgame action.
             for action in actions:
@@ -1033,7 +1043,7 @@ class BotEngine:
                 self.log("auto", "adverse-cancel-rate kill: pause 5min", "warn")
                 auto.pause_until_ts = now + 300.0
             auto.busy = True
-            asyncio.ensure_future(self._cancel_order(adverse_cid, "adverse"))
+            asyncio.ensure_future(self._fire_cancel(adverse_cid, "adverse"))
             return
 
         actions = desired_quotes(
@@ -1047,7 +1057,7 @@ class BotEngine:
         for action in actions:
             if action.kind == "CANCEL":
                 auto.busy = True
-                asyncio.ensure_future(self._cancel_order(action.client_id, "reprice"))
+                asyncio.ensure_future(self._fire_cancel(action.client_id, "reprice"))
                 return
         for action in actions:
             if action.kind == "POST":
@@ -1112,6 +1122,20 @@ class BotEngine:
     def _adverse_cancel_rate(self, now: float) -> int:
         self._record_adverse_cancel(now)   # idempotent prune
         return len(self.state.auto.adverse_cancels_min)
+
+    async def _fire_cancel(self, client_id: str, reason: str) -> None:
+        """Wrapper for orchestrator-fired cancels that resets auto.busy.
+
+        The orchestrator sets auto.busy=True before scheduling a cancel via
+        ensure_future. Without this wrapper resetting busy in a finally, a
+        single cancel would lock the orchestrator forever (every subsequent
+        tick short-circuits at `if auto.busy: return`).
+        """
+        try:
+            await self._cancel_order(client_id, reason)
+        finally:
+            self.state.auto.busy = False
+            self._broadcast_auto_state()
 
     async def _fire_complement(self, arb, up_token: str, down_token: str) -> None:
         """Two simultaneous FAK BUYs for a complement-arb opportunity."""

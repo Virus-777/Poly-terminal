@@ -129,15 +129,20 @@ def test_paper_fill_buy_down_uses_down_asks(eng):
 
 
 def test_submit_order_paper_buy_returns_avg_fill(eng, monkeypatch):
-    """In paper mode, _submit_order returns the simulated avg fill price."""
+    """In paper mode, _submit_order returns (ok, oid, fill_price).
+
+    The middle field is overloaded: on success it's a synthetic paper order
+    ID (used by the v3 orchestrator to register OpenOrderTrack); on failure
+    it's the error message.
+    """
     monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
     eng.state.up_asks = {0.45: 100.0}
-    ok, err, fill = eng._submit_order(
+    ok, oid, fill = eng._submit_order(
         token_id="UP_TOKEN", direction="UP", order_type="FOK",
         price=None, size=4.50, side=BUY,
     )
     assert ok is True
-    assert err is None
+    assert oid is not None and oid.startswith("paper-")
     assert fill == pytest.approx(0.45)
 
 
@@ -169,15 +174,15 @@ def test_submit_order_paper_no_liq_propagates(eng, monkeypatch):
 
 
 def test_submit_order_paper_sell_returns_avg_fill(eng, monkeypatch):
-    """Paper SELL through _submit_order returns simulated avg bid price."""
+    """Paper SELL through _submit_order returns (ok, paper_oid, avg_bid)."""
     monkeypatch.setattr(config, "STRAT_PAPER_REJECT_PROB", 0.0)
     eng.state.up_bids = {0.55: 100.0}
-    ok, err, fill = eng._submit_order(
+    ok, oid, fill = eng._submit_order(
         token_id="UP_TOKEN", direction="UP", order_type="FOK",
         price=None, size=10.0, side=SELL,
     )
     assert ok is True
-    assert err is None
+    assert oid is not None and oid.startswith("paper-")
     assert fill == pytest.approx(0.55)
 
 
