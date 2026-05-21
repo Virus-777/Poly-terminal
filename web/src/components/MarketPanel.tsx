@@ -37,15 +37,15 @@ export default function MarketPanel() {
   const endIso = new Date(market.endTs * 1000).toISOString().substring(11, 19);
 
   return (
-    <div className="text-xs space-y-2 font-mono">
-      <div>
+    <div className="text-xs space-y-2 font-mono mb-4">
+      <div className="font-bold uppercase tracking-wide text-text-dim mb-4">
         <span className="text-text-dim">btc-updown-5m-</span>{slugSuffix}
       </div>
-      <div>
+      <div className="mb-4">
         <span className="text-text-dim mr-1">Ends</span>
         <span className="text-yellow-400">{endIso} UTC</span>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 mt-4">
         <div className="flex-1 h-1.5 bg-border rounded-full overflow-hidden">
           <div className={`h-full ${color} transition-[width] duration-200`}
                style={{ width: `${fillPct * 100}%` }} />

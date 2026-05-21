@@ -20,7 +20,7 @@ function ConnectionBanner() {
 }
 
 export default function App() {
-  const connect    = useStore(s => s.connect);
+  const connect = useStore(s => s.connect);
   const disconnect = useStore(s => s.disconnect);
 
   useEffect(() => {
@@ -34,30 +34,32 @@ export default function App() {
 
       <PriceBar />
 
-      <div className="flex-1 grid grid-cols-[1fr_360px] overflow-hidden">
-        <div className="border-r border-border overflow-hidden p-3">
-          <PriceChart />
+      <div className="grid grid-cols-[1fr_360px] overflow-hidden">
+        <div>
+          <div className="h-[26rem] border-r border-border overflow-hidden p-2">
+            <PriceChart />
+          </div>
+          <div className="h-60 grid grid-cols-[1fr_1fr] border-t border-border">
+            <div className="p-3 border-r border-border overflow-hidden">
+              <PositionsTable />
+            </div>
+            <div className="p-3 border-r border-border overflow-hidden">
+              <OrdersTable />
+            </div>
+          </div>
         </div>
+
         <div className="flex flex-col overflow-y-auto">
           <div className="p-3 border-b border-border">
             <MarketPanel />
           </div>
+          <div className="p-3 overflow-hidden">
+            <OrderBook />
+          </div>
         </div>
       </div>
 
-      <div className="h-[28rem] grid grid-cols-[1fr_1fr_360px] border-t border-border">
-        <div className="p-3 border-r border-border overflow-hidden">
-          <PositionsTable />
-        </div>
-        <div className="p-3 border-r border-border overflow-hidden">
-          <OrdersTable />
-        </div>
-        <div className="p-3 overflow-hidden">
-          <OrderBook />
-        </div>
-      </div>
-
-      <div className="h-72 border-t border-border p-3 overflow-hidden">
+      <div className="h-56 border-t border-border p-3 overflow-hidden">
         <LogPanel />
       </div>
     </div>

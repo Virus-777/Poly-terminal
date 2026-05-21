@@ -1,19 +1,19 @@
 import { useStore } from '../store';
 import { fmtCents } from '../format';
 
-const ROWS = 8;
+const ROWS = 12;
 
 interface DepthRowProps {
   price: number;
-  size:  number;
-  max:   number;
-  side:  'ask' | 'bid';
+  size: number;
+  max: number;
+  side: 'ask' | 'bid';
 }
 
 function DepthRow({ price, size, max, side }: DepthRowProps) {
   const pct = max > 0 ? Math.min(size / max, 1) * 100 : 0;
-  const barColor   = side === 'ask' ? 'bg-red-500/15'   : 'bg-green-500/15';
-  const priceColor = side === 'ask' ? 'text-red-500'    : 'text-green-500';
+  const barColor = side === 'ask' ? 'bg-red-500/15' : 'bg-green-500/15';
+  const priceColor = side === 'ask' ? 'text-red-500' : 'text-green-500';
   return (
     <div className="relative grid grid-cols-2 gap-1 px-1 leading-4">
       <div
@@ -28,8 +28,8 @@ function DepthRow({ price, size, max, side }: DepthRowProps) {
 
 interface BookSideProps {
   label: 'UP' | 'DOWN';
-  bids:  [number, number][];
-  asks:  [number, number][];
+  bids: [number, number][];
+  asks: [number, number][];
 }
 
 function BookSide({ label, bids: bidsRaw, asks: asksRaw }: BookSideProps) {
@@ -41,7 +41,7 @@ function BookSide({ label, bids: bidsRaw, asks: asksRaw }: BookSideProps) {
   // liquidity (e.g. 800 vs 50).
   const sizes = asks.map(([, s]) => s).concat(bids.map(([, s]) => s));
   const maxSize = sizes.length ? Math.max(...sizes, 1) : 1;
-  const spread  = asks.length && bids.length ? asks[0][0] - bids[0][0] : null;
+  const spread = asks.length && bids.length ? asks[0][0] - bids[0][0] : null;
 
   // UP and DOWN must be visually distinguishable at a glance — the columns
   // can look identical when one side has thin liquidity. Color the header.
@@ -75,15 +75,18 @@ function BookSide({ label, bids: bidsRaw, asks: asksRaw }: BookSideProps) {
 }
 
 export default function OrderBook() {
-  const upBids   = useStore(s => s.orderbook.upBids);
-  const upAsks   = useStore(s => s.orderbook.upAsks);
+  const upBids = useStore(s => s.orderbook.upBids);
+  const upAsks = useStore(s => s.orderbook.upAsks);
   const downBids = useStore(s => s.orderbook.downBids);
   const downAsks = useStore(s => s.orderbook.downAsks);
 
   return (
-    <div className="grid grid-cols-2 gap-3 h-full overflow-y-auto">
-      <BookSide label="UP"   bids={upBids}   asks={upAsks} />
-      <BookSide label="DOWN" bids={downBids} asks={downAsks} />
+    <div>
+      <div className="font-bold uppercase tracking-wide text-xs text-text-dim mb-2">Order Book</div>
+      <div className="grid grid-cols-2 gap-3 h-full overflow-y-auto">
+        <BookSide label="UP" bids={upBids} asks={upAsks} />
+        <BookSide label="DOWN" bids={downBids} asks={downAsks} />
+      </div>
     </div>
   );
 }
