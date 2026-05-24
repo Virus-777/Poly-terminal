@@ -57,7 +57,7 @@ export default function PriceBar() {
 
       <div className="flex-1" />
 
-      <ConnDot on={conn.pyth} label="Pyth" />
+      <ConnDot on={conn.spot} label="Binance" />
       <ConnDot on={conn.poly} label="Poly" />
       <ConnDot on={conn.clob} label="CLOB" />
       <Clock />

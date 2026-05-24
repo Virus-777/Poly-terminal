@@ -42,7 +42,7 @@ There are no trade-related endpoints.
 
 On connect the server sends a `snapshot` event with `{state, logs}`. After that, typed events stream as state changes:
 
-`btc_tick`, `chart_history`, `target`, `connection`, `market`, `orderbook`, `chainlink`, `balance`, `positions`, `orders`, `log`, `shutdown`.
+`btc_tick`, `target`, `connection`, `market`, `orderbook`, `chainlink`, `balance`, `positions`, `orders`, `log`, `shutdown`.
 
 Order-book updates are coalesced: bursts of CLOB `book` / `price_change` / `last_trade_price` messages are flushed as a single `orderbook` event every ~100 ms. Spot history is trimmed to 310 seconds (one full window + 10 s).
 

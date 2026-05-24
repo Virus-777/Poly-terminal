@@ -9,13 +9,12 @@ interface DisplayItem {
 }
 
 const SOURCE_COLOR: Record<string, string> = {
-  pyth: 'text-cyan-400',
+  binance: 'text-cyan-400',
   poly: 'text-pink-400',
   clob: 'text-blue-400',
   market: 'text-green-400',
   chainlink: 'text-purple-400',
   preflight: 'text-orange',
-  approve: 'text-orange',
   engine: 'text-text-dim',
 };
 

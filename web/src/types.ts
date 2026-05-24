@@ -40,7 +40,7 @@ export interface WireEngineState {
   chainlink_price:     number;
   chainlink_ts:        number;
   spot_history:        [number, number][];
-  pyth_connected:      boolean;
+  spot_connected:      boolean;
   poly_connected:      boolean;
   clob_authenticated:  boolean;
   market:              WireMarket | null;
@@ -71,9 +71,8 @@ export interface WireSnapshot {
 export type WireEvent =
   | WireSnapshot
   | { type: 'btc_tick';      ts: number; data: { price: number; prev: number } }
-  | { type: 'chart_history'; ts: number; data: { points: [number, number][] } }
   | { type: 'target';        ts: number; data: { price: number } }
-  | { type: 'connection';    ts: number; data: { pyth: boolean; poly: boolean; clob: boolean } }
+  | { type: 'connection';    ts: number; data: { spot: boolean; poly: boolean; clob: boolean } }
   | { type: 'market';        ts: number; data: WireMarket }
   | { type: 'orderbook';     ts: number; data: {
       up_bids:   [number, number][];

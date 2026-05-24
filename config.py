@@ -19,16 +19,13 @@ CLOB_HOST    = "https://clob.polymarket.com"
 GAMMA_HOST   = "https://gamma-api.polymarket.com"
 DATA_HOST    = "https://data-api.polymarket.com"
 POLY_WS_URL  = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-PYTH_WS_URL  = "wss://hermes.pyth.network/ws"
-PYTH_BTC_ID  = "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43"
 CHAIN_ID     = 137
 
-# ── Pyth Pro (Lazer) low-latency feed ────────────────────────────────────────
-PYTH_PRO_ENABLED  = os.getenv("PYTH_PRO_ENABLED", "0") == "1"
-PYTH_PRO_API_KEY  = os.getenv("PYTH_PRO_API_KEY", "")
-PYTH_PRO_CHANNEL  = os.getenv("PYTH_PRO_CHANNEL", "fixed_rate@50ms")
-PYTH_PRO_WS_URL   = "wss://pyth-lazer-0.dourolabs.app/v1/stream"
-PYTH_PRO_BTC_ID   = 1
+# ── Binance spot feed (BTC/USDT trade stream) ────────────────────────────────
+# Per-trade prints; cadence tracks Binance match-engine activity. Single-stream
+# endpoint requires no subscribe message — the path selects the topic.
+BINANCE_WS_URL = "wss://stream.binance.com:9443/ws/btcusdt@trade"
+
 OUTCOME_TOKEN_DECIMALS = 6
 
 # ── Optional CLOB client (read-only consumers only) ───────────────────────────

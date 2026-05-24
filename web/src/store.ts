@@ -67,7 +67,7 @@ interface State {
   market:        Market | null;
   orderbook:     Orderbook;
   spotHistory:   [number, number][];
-  conn:          { pyth: boolean; poly: boolean; clob: boolean; ws: ConnLevel };
+  conn:          { spot: boolean; poly: boolean; clob: boolean; ws: ConnLevel };
   balance:       number;
   portfolioVal:  number;
   positions:     Position[];
@@ -161,7 +161,7 @@ function applyState(state: WireEngineState): Partial<State> {
     },
     spotHistory: state.spot_history.slice(),
     conn: {
-      pyth: state.pyth_connected,
+      spot: state.spot_connected,
       poly: state.poly_connected,
       clob: state.clob_authenticated,
       ws:   'open' as ConnLevel,
@@ -180,7 +180,7 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     market:        null,
     orderbook:     { ...emptyOrderbook },
     spotHistory:   [],
-    conn:          { pyth: false, poly: false, clob: false, ws: 'connecting' },
+    conn:          { spot: false, poly: false, clob: false, ws: 'connecting' },
     balance:       -1,
     portfolioVal:  0,
     positions:     [],
@@ -265,17 +265,13 @@ export function applyEvent(ev: WireEvent): void {
       });
       return;
     }
-    case 'chart_history': {
-      set({ spotHistory: ev.data.points.slice() });
-      return;
-    }
     case 'target': {
       set({ target: ev.data.price });
       return;
     }
     case 'connection': {
       const cur = useStore.getState();
-      set({ conn: { ...cur.conn, pyth: ev.data.pyth, poly: ev.data.poly, clob: ev.data.clob } });
+      set({ conn: { ...cur.conn, spot: ev.data.spot, poly: ev.data.poly, clob: ev.data.clob } });
       return;
     }
     case 'market': {

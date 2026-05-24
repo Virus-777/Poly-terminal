@@ -16,14 +16,13 @@ logging.getLogger("py_clob_client_v2.http_helpers.helpers").setLevel(logging.CRI
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 
-import httpx
 import websockets
 
 from api import fetch_market, fetch_positions
 from config import (
+    BINANCE_WS_URL,
     CHAIN_ID,
     CLOB_HOST,
     CLOB_OK,
@@ -32,12 +31,6 @@ from config import (
     OpenOrderParams,
     POLY_WS_URL,
     PRIVATE_KEY,
-    PYTH_BTC_ID,
-    PYTH_PRO_API_KEY,
-    PYTH_PRO_BTC_ID,
-    PYTH_PRO_CHANNEL,
-    PYTH_PRO_ENABLED,
-    PYTH_PRO_WS_URL,
     SIG_TYPE,
     WALLET_ADDR,
 )
@@ -54,7 +47,7 @@ class EngineState:
     chainlink_ts:     float = 0.0
     spot_history:     deque[tuple[float, float]] = field(default_factory=deque)
     # ── Connections ─────────────────────────────────────────────────────────
-    pyth_connected:      bool = False
+    spot_connected:      bool = False
     poly_connected:      bool = False
     clob_authenticated:  bool = False
     # ── Market window ───────────────────────────────────────────────────────
@@ -75,38 +68,11 @@ class EngineState:
 
 # ── Log helpers ───────────────────────────────────────────────────────────────
 _MARKUP_RE = re.compile(r"\[/?[\w\s]+\]")
-_KNOWN_SOURCES = {
-    "pyth", "poly", "clob", "market", "chainlink",
-    "preflight", "approve", "engine",
-}
 
 
 def _strip_markup(s: str) -> str:
     """Remove Rich markup tags like [cyan]…[/cyan]."""
     return _MARKUP_RE.sub("", s)
-
-
-def _infer_level_and_source(raw_msg: str) -> tuple[Optional[str], str]:
-    """Look at the original Rich-markup string and infer (source, level)."""
-    src: Optional[str] = None
-    for m in re.finditer(r"\[([^\[\]/]+)\]([^\[\]]+)\[/[^\[\]]+\]", raw_msg):
-        candidate = m.group(2).strip().lower()
-        if candidate in _KNOWN_SOURCES:
-            src = candidate
-            break
-        if candidate.lower() == "polyws":
-            src = "poly"
-            break
-
-    plain = _strip_markup(raw_msg).lower()
-    markup = raw_msg.lower()
-    if "red" in markup or "error" in plain or "failed" in plain or "✗" in plain:
-        lvl = "error"
-    elif "yellow" in markup or "warn" in plain or "missing" in plain:
-        lvl = "warn"
-    else:
-        lvl = "info"
-    return src, lvl
 
 
 # ── Engine ────────────────────────────────────────────────────────────────────
@@ -128,97 +94,51 @@ class BotEngine:
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._clob = None  # Optional[ClobClient]
 
-    # ── Worker: Pyth Hermes SSE ──────────────────────────────────────────────
-    async def _worker_pyth(self) -> None:
-        url = f"https://hermes.pyth.network/v2/updates/price/stream?ids[]={PYTH_BTC_ID}"
-        self.log("pyth", "Connecting (SSE)…")
-        while not self._stopped:
-            try:
-                async with httpx.AsyncClient(timeout=None) as c:
-                    async with c.stream(
-                        "GET", url,
-                        timeout=httpx.Timeout(connect=8, read=30, write=8, pool=8),
-                    ) as resp:
-                        self._set_pyth_connected(True)
-                        self.log("pyth", "Connected")
-                        async for line in resp.aiter_lines():
-                            if not line.startswith("data:"):
-                                continue
-                            data = json.loads(line[5:])
-                            parsed = data.get("parsed", [])
-                            if not parsed:
-                                continue
-                            p = parsed[0]["price"]
-                            price = float(p["price"]) * (10 ** int(p["expo"]))
-                            self._on_pyth_tick(price)
-            except Exception as e:
-                self._set_pyth_connected(False)
-                self.log("pyth", f"Disconnected – {e}", level="warn")
-                await asyncio.sleep(3)
-
-    # ── Worker: Pyth Pro (Lazer) low-latency WebSocket feed ──────────────────
-    async def _worker_pyth_pro(self) -> None:
-        url = PYTH_PRO_WS_URL
-        headers = {"Authorization": f"Bearer {PYTH_PRO_API_KEY}"}
-        sub_msg = json.dumps({
-            "type":               "subscribe",
-            "subscriptionId":     1,
-            "channel":            PYTH_PRO_CHANNEL,
-            "formats":            [],
-            "properties":         ["price", "exponent"],
-            "priceFeedIds":       [PYTH_PRO_BTC_ID],
-            "parsed":             True,
-            "deliveryFormat":     "json",
-            "jsonBinaryEncoding": "hex",
-        })
+    # ── Worker: Binance BTC/USDT @trade WebSocket ────────────────────────────
+    async def _worker_binance(self) -> None:
+        url = BINANCE_WS_URL
         retry_delay = 3
-        self.log("pyth", f"Connecting (Pro / {PYTH_PRO_CHANNEL})…")
+        self.log("binance", "Connecting…")
         while not self._stopped:
             try:
                 async with websockets.connect(
                     url,
-                    additional_headers=headers,
                     ping_interval=20, ping_timeout=20,
                     open_timeout=10,
                 ) as ws:
-                    await ws.send(sub_msg)
-                    self._set_pyth_connected(True)
+                    self._set_spot_connected(True)
                     retry_delay = 3
-                    self.log("pyth", f"Connected (Pro / {PYTH_PRO_CHANNEL})")
+                    self.log("binance", "Connected")
                     while not self._stopped:
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=30)
                         except asyncio.TimeoutError:
                             raise RuntimeError("no message for 30s")
                         msg = json.loads(raw)
-                        if msg.get("type") != "streamUpdated":
+                        if msg.get("e") != "trade":
                             continue
-                        feeds = (msg.get("parsed") or {}).get("priceFeeds") or []
-                        if not feeds:
-                            continue
-                        f = feeds[0]
-                        price = float(f["price"]) * (10 ** int(f["exponent"]))
-                        self._on_pyth_tick(price)
+                        price = float(msg["p"])
+                        self._on_spot_tick(price)
             except Exception as e:
-                self._set_pyth_connected(False)
-                self.log("pyth", f"Disconnected (Pro) – {e} (retry in {retry_delay}s)", level="warn")
+                self._set_spot_connected(False)
+                self.log("binance", f"Disconnected – {e} (retry in {retry_delay}s)", level="warn")
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, 60)
 
-    def _set_pyth_connected(self, ok: bool) -> None:
-        if self.state.pyth_connected != ok:
-            self.state.pyth_connected = ok
+    def _set_spot_connected(self, ok: bool) -> None:
+        if self.state.spot_connected != ok:
+            self.state.spot_connected = ok
             self.broadcast({
                 "type": "connection",
                 "ts":   time.time(),
                 "data": {
-                    "pyth": self.state.pyth_connected,
+                    "spot": self.state.spot_connected,
                     "poly": self.state.poly_connected,
                     "clob": self.state.clob_authenticated,
                 },
             })
 
-    def _on_pyth_tick(self, price: float) -> None:
+    def _on_spot_tick(self, price: float) -> None:
         prev = self.state.btc_price or price
         self.state.btc_prev  = prev
         self.state.btc_price = price
@@ -230,10 +150,52 @@ class BotEngine:
         while sh and sh[0][0] < cutoff:
             sh.popleft()
 
+        # Cold-start / late-rotation fallback: if we haven't captured the
+        # window-open target yet but the boundary is now in our history,
+        # lock it in. Steady state captures it in _on_market_rotation.
+        if (self.state.target_price == 0.0
+                and self.state.target_ts > 0
+                and now >= self.state.target_ts):
+            self._capture_target_from_history()
+
         self.broadcast({
             "type": "btc_tick",
             "ts":   now,
             "data": {"price": price, "prev": prev},
+        })
+
+    def _capture_target_from_history(self) -> None:
+        """Set target_price to the Binance tick closest to target_ts.
+
+        Mirrors Polymarket's method (snapshot the resolution feed at the
+        5-minute boundary), but applied to our chosen live feed so the
+        target and current price are on the same scale. Polymarket itself
+        resolves on Chainlink BTC/USD — see the market description — so
+        this number is a Binance-scale proxy, not the official resolution
+        price.
+        """
+        target_ts = self.state.target_ts
+        if not target_ts or not self.state.spot_history:
+            return
+        best_p: Optional[float] = None
+        best_delta = float("inf")
+        for ts, p in self.state.spot_history:
+            delta = abs(ts - target_ts)
+            if delta < best_delta:
+                best_delta = delta
+                best_p = p
+        if best_p is None:
+            return
+        self.state.target_price = best_p
+        self.log(
+            "market",
+            f"Target {_fmt_usd(best_p)} (Binance @ window open, "
+            f"delta {best_delta:.1f}s)",
+        )
+        self.broadcast({
+            "type": "target",
+            "ts":   time.time(),
+            "data": {"price": best_p},
         })
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
@@ -273,7 +235,12 @@ class BotEngine:
             self.state.target_price = 0.0
             self.state.target_ts    = market.end_ts - 300
             # spot_history is intentionally NOT cleared so the chart line
-            # carries continuously across the 5-minute market boundary.
+            # carries continuously across the 5-minute market boundary,
+            # and so we can look up the Binance tick at window open below.
+        # Capture target_price as the Binance tick closest to window open.
+        # If spot_history doesn't yet reach that far (cold start), the next
+        # _on_spot_tick at-or-past target_ts will lock it in.
+        self._capture_target_from_history()
         # Pre-warm the SDK's per-token caches so the open-orders refresh
         # for the new window doesn't pay the lazy `__ensure_market_info_cached`
         # HTTP GET. Fire-and-forget.
@@ -282,43 +249,6 @@ class BotEngine:
                 asyncio.to_thread(self._clob.get_clob_market_info, market.condition_id),
                 name="prewarm-market-info",
             )
-
-    # ── Worker: Polymarket price-to-beat (openPrice) ─────────────────────────
-    async def _worker_poly_price_to_beat(self) -> None:
-        """Poll polymarket.com/api/crypto/crypto-price for openPrice (target)."""
-        last_slug = ""
-        while not self._stopped:
-            await asyncio.sleep(3)
-            m = self.state.market
-            if not m or self.state.target_price:
-                continue
-            if m.slug != last_slug:
-                last_slug = m.slug
-            start_ts  = m.end_ts - 300
-            end_iso   = datetime.fromtimestamp(m.end_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            start_iso = datetime.fromtimestamp(start_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            url = (
-                "https://polymarket.com/api/crypto/crypto-price"
-                f"?symbol=BTC&eventStartTime={start_iso}"
-                f"&variant=fiveminute&endDate={end_iso}"
-            )
-            try:
-                async with httpx.AsyncClient(timeout=8) as c:
-                    r = await c.get(url)
-                    if r.status_code != 200:
-                        continue
-                    data = r.json()
-                    open_price = data.get("openPrice")
-                    if open_price:
-                        self.state.target_price = float(open_price)
-                        self.log("market", f"Price-to-beat {_fmt_usd(float(open_price))}")
-                        self.broadcast({
-                            "type": "target",
-                            "ts":   time.time(),
-                            "data": {"price": float(open_price)},
-                        })
-            except Exception as e:
-                self.log("market", f"Price-to-beat fetch error: {e}", level="warn")
 
     # ── Worker: Polymarket WS orderbook ──────────────────────────────────────
     async def _worker_poly_ws(self) -> None:
@@ -386,7 +316,7 @@ class BotEngine:
                 "type": "connection",
                 "ts":   time.time(),
                 "data": {
-                    "pyth": self.state.pyth_connected,
+                    "spot": self.state.spot_connected,
                     "poly": self.state.poly_connected,
                     "clob": self.state.clob_authenticated,
                 },
@@ -683,16 +613,9 @@ class BotEngine:
             },
         })
 
-    # ── Worker: SDK-driven preflight (server health + allowances) ────────────
+    # ── Worker: CLOB reachability ping ───────────────────────────────────────
     async def _worker_preflight(self) -> None:
-        """Verify CLOB reachability and on-chain allowances using py-clob-client.
-
-        For monitor-only operation the allowance checks are informational —
-        nothing in this build places orders. They remain so an operator can
-        confirm the wallet is set up correctly before later adding trading
-        back in.
-        """
-        from config import AssetType, BalanceAllowanceParams, OUTCOME_TOKEN_DECIMALS, SIG_TYPE
+        """Once CLOB is authenticated, ping it once to confirm reachability."""
         for _ in range(60):
             if self._clob:
                 break
@@ -700,85 +623,12 @@ class BotEngine:
         if not self._clob:
             self.log("preflight", "CLOB never authenticated — skipping", level="warn")
             return
-
-        is_proxy = SIG_TYPE > 0
-        sig_label = {0: "EOA", 1: "POLY_PROXY", 2: "POLY_GNOSIS_SAFE"}.get(SIG_TYPE, f"SIG_TYPE={SIG_TYPE}")
-        self.log("preflight", f"Running SDK checks ({sig_label})…")
-
         try:
             await asyncio.to_thread(self._clob.get_ok)
             srv_time = await asyncio.to_thread(self._clob.get_server_time)
             self.log("preflight", f"CLOB reachable ✓ (server_time={srv_time})")
         except Exception as e:
             self.log("preflight", f"CLOB unreachable: {e}", level="error")
-            return
-
-        try:
-            await asyncio.to_thread(
-                self._clob.update_balance_allowance,
-                BalanceAllowanceParams(asset_type=AssetType.COLLATERAL),
-            )
-            r = await asyncio.to_thread(
-                self._clob.get_balance_allowance,
-                BalanceAllowanceParams(asset_type=AssetType.COLLATERAL),
-            )
-            bal_raw  = int(float(str((r or {}).get("balance",  "0"))))
-            allw_raw = int(float(str((r or {}).get("allowance", "0"))))
-            bal_usdc = bal_raw  / (10 ** OUTCOME_TOKEN_DECIMALS)
-            allw_usdc = allw_raw / (10 ** OUTCOME_TOKEN_DECIMALS)
-            if is_proxy:
-                self.log("preflight",
-                         f"USDC balance ${bal_usdc:.2f}  "
-                         f"(allowance n/a for {sig_label} — relayer settlement)")
-            else:
-                self.log("preflight", f"USDC balance ${bal_usdc:.2f}  allowance ${allw_usdc:.2f}")
-                if allw_raw <= 0:
-                    self.log(
-                        "preflight",
-                        "⚠ USDC allowance is 0 even after cache refresh",
-                        level="warn",
-                    )
-        except Exception as e:
-            self.log("preflight", f"USDC allowance check error: {e}", level="warn")
-
-        for _ in range(60):
-            if self.state.market is not None:
-                break
-            await asyncio.sleep(1)
-        m = self.state.market
-        if m is None:
-            self.log("approve", "No market arrived in 60s — skipping ERC-1155 check", level="warn")
-            return
-        try:
-            await asyncio.to_thread(
-                self._clob.update_balance_allowance,
-                BalanceAllowanceParams(
-                    asset_type=AssetType.CONDITIONAL,
-                    token_id=m.up_token,
-                ),
-            )
-            r = await asyncio.to_thread(
-                self._clob.get_balance_allowance,
-                BalanceAllowanceParams(
-                    asset_type=AssetType.CONDITIONAL,
-                    token_id=m.up_token,
-                ),
-            )
-            allw_raw = int(float(str((r or {}).get("allowance", "0"))))
-            if is_proxy:
-                self.log("approve",
-                         f"ERC-1155 allowance n/a for {sig_label} (relayer settlement); "
-                         f"raw allowance={allw_raw}")
-            elif allw_raw > 0:
-                self.log("approve", "ERC-1155 sell approval verified ✓")
-            else:
-                self.log(
-                    "approve",
-                    "⚠ ERC-1155 sell approval missing",
-                    level="warn",
-                )
-        except Exception as e:
-            self.log("approve", f"check error: {e}", level="warn")
 
     # ── Worker: CLOB client auth ─────────────────────────────────────────────
     async def _worker_clob_init(self) -> None:
@@ -833,7 +683,7 @@ class BotEngine:
             "type": "connection",
             "ts":   time.time(),
             "data": {
-                "pyth": self.state.pyth_connected,
+                "spot": self.state.spot_connected,
                 "poly": self.state.poly_connected,
                 "clob": self.state.clob_authenticated,
             },
@@ -843,14 +693,8 @@ class BotEngine:
     async def start(self) -> None:
         """Launch all worker tasks. Returns immediately; workers run in background."""
         self._started_at = time.time()
-        if PYTH_PRO_ENABLED and PYTH_PRO_API_KEY:
-            self._tasks.append(asyncio.create_task(self._worker_pyth_pro(),      name="pyth-pro"))
-        else:
-            if PYTH_PRO_ENABLED and not PYTH_PRO_API_KEY:
-                self.log("pyth", "PYTH_PRO_ENABLED=1 but PYTH_PRO_API_KEY is empty — falling back to Hermes SSE", level="warn")
-            self._tasks.append(asyncio.create_task(self._worker_pyth(),          name="pyth"))
+        self._tasks.append(asyncio.create_task(self._worker_binance(),          name="binance"))
         self._tasks.append(asyncio.create_task(self._worker_market_loop(),       name="market-loop"))
-        self._tasks.append(asyncio.create_task(self._worker_poly_price_to_beat(), name="price-to-beat"))
         self._tasks.append(asyncio.create_task(self._worker_chainlink_live(),    name="chainlink"))
         self._tasks.append(asyncio.create_task(self._worker_poly_ws(),          name="poly-ws"))
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
@@ -891,11 +735,6 @@ class BotEngine:
     def log(self, source: str, msg: str, level: str = "info") -> None:
         """Append a structured log entry, broadcast it, and print to stdout."""
         ts = time.time()
-        if not source:
-            inferred_src, inferred_lvl = _infer_level_and_source(msg)
-            source = inferred_src or "engine"
-            if level == "info":
-                level = inferred_lvl
         clean = _strip_markup(msg)
         entry = {"ts": ts, "source": source, "level": level, "msg": clean}
         self._log_buffer.append(entry)
@@ -903,28 +742,8 @@ class BotEngine:
               f"{source:>9}  {clean}")
         self.broadcast({"type": "log", "ts": ts, "data": entry})
 
-    def log_markup(self, raw_msg: str) -> None:
-        """Backwards-compat for call sites that still pass Rich markup."""
-        src, lvl = _infer_level_and_source(raw_msg)
-        self.log(src or "engine", raw_msg, lvl)
-
     def recent_logs(self) -> list[dict]:
         return list(self._log_buffer)
-
-    # ── Daily trade log ──────────────────────────────────────────────────────
-    def log_trade(self, msg: str) -> None:
-        """Append a plain-text line to logs/YYYY-MM-DD.log."""
-        try:
-            log_dir = Path("logs")
-            log_dir.mkdir(exist_ok=True)
-            date_str = datetime.now().strftime("%Y-%m-%d")
-            log_path = log_dir / f"{date_str}.log"
-            clean = _strip_markup(msg)
-            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(f"{ts}  {clean}\n")
-        except Exception:
-            pass
 
     # ── Pub/sub ───────────────────────────────────────────────────────────────
     def broadcast(self, event: dict) -> None:

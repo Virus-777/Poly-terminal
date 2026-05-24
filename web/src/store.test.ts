@@ -6,7 +6,7 @@ const baseState: WireEngineState = {
   btc_price: 0, btc_prev: 0, target_price: 0,
   chainlink_price: 0, chainlink_ts: 0,
   spot_history: [],
-  pyth_connected: false, poly_connected: false, clob_authenticated: false,
+  spot_connected: false, poly_connected: false, clob_authenticated: false,
   market: null, target_ts: 0,
   up_bids: {}, up_asks: {}, down_bids: {}, down_asks: {},
   balance: -1, portfolio_val: 0,
@@ -24,15 +24,15 @@ describe('store dispatch', () => {
       ts:   1000,
       data: {
         state: { ...baseState, btc_price: 78000, target_price: 78050,
-                 pyth_connected: true, balance: 100 },
-        logs:  [{ ts: 999, source: 'pyth', level: 'info', msg: 'hello' }],
+                 spot_connected: true, balance: 100 },
+        logs:  [{ ts: 999, source: 'binance', level: 'info', msg: 'hello' }],
       },
     };
     applyEvent(ev);
     const s = useStore.getState();
     expect(s.btc.price).toBe(78000);
     expect(s.target).toBe(78050);
-    expect(s.conn.pyth).toBe(true);
+    expect(s.conn.spot).toBe(true);
     expect(s.balance).toBe(100);
     expect(s.logs.length).toBe(1);
     expect(s.logs[0].msg).toBe('hello');
@@ -58,21 +58,15 @@ describe('store dispatch', () => {
     expect(s.spotHistory[0]).toEqual([1500, 200]);
   });
 
-  it('chart_history replaces spot history', () => {
-    applyEvent({ type: 'btc_tick', ts: 1, data: { price: 100, prev: 100 } });
-    applyEvent({ type: 'chart_history', ts: 2, data: { points: [] } });
-    expect(useStore.getState().spotHistory.length).toBe(0);
-  });
-
   it('target updates target slice', () => {
     applyEvent({ type: 'target', ts: 1, data: { price: 78001.5 } });
     expect(useStore.getState().target).toBe(78001.5);
   });
 
   it('connection flips conn dots', () => {
-    applyEvent({ type: 'connection', ts: 1, data: { pyth: true, poly: false, clob: true } });
+    applyEvent({ type: 'connection', ts: 1, data: { spot: true, poly: false, clob: true } });
     const s = useStore.getState();
-    expect(s.conn.pyth).toBe(true);
+    expect(s.conn.spot).toBe(true);
     expect(s.conn.poly).toBe(false);
     expect(s.conn.clob).toBe(true);
   });
@@ -96,7 +90,7 @@ describe('store dispatch', () => {
     for (let i = 0; i < 600; i++) {
       applyEvent({
         type: 'log', ts: i,
-        data: { ts: i, source: 'pyth', level: 'info', msg: `msg ${i}` },
+        data: { ts: i, source: 'binance', level: 'info', msg: `msg ${i}` },
       });
     }
     const s = useStore.getState();

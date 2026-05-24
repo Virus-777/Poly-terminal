@@ -6,7 +6,7 @@ def test_engine_state_defaults():
     assert s.btc_price == 0.0
     assert s.btc_prev == 0.0
     assert s.target_price == 0.0
-    assert s.pyth_connected is False
+    assert s.spot_connected is False
     assert s.poly_connected is False
     assert s.clob_authenticated is False
     assert s.balance == -1.0

@@ -184,7 +184,7 @@ function ChartCanvas() {
   }, []);  // create once; do NOT remount on slug change (continuous line)
 
   // Push spot history to the series. lightweight-charts requires strictly
-  // ascending unique timestamps; Pyth ticks can arrive sub-second, so
+  // ascending unique timestamps; Binance trade prints can arrive sub-second, so
   // collapse same-second points (last wins). For smooth realtime updates,
   // detect single-tick appends and call series.update() instead of redrawing
   // the whole dataset with setData().
