@@ -236,25 +236,62 @@ On market rotation (in `_on_market_rotation`), if `paper_up` or `paper_down` is 
 
 ### Configuration
 
+Every strategy constant is env-tunable. Defaults match the values used in the rules above.
+
 Add to `.env.example`:
 
 ```
 # ── Strategy v4 (paper) ───────────────────────────────────────────────────
-# 1 = run strategy on every Binance tick. Paper-mode fills only — no real
-# CLOB orders are placed regardless of this setting.
+# Master enable. 0 = engine ignores strategy entirely. Paper-mode fills only
+# in this build — no real CLOB orders are placed regardless of this setting.
 STRAT_ENABLED=0
+
 # Dollar size per entry. Polymarket min order is $5.
 STRAT_SIZE_USD=5.0
+
+# Strategy A — mean-confirmed trend
+STRAT_AVG_GAP=5.0                 # $: |btc - average| threshold (current vs short-term mean)
+STRAT_TARGET_GAP_A=10.0           # $: |average - target| threshold (mean vs window-open snapshot)
+
+# Strategy B — sustained breakout
+STRAT_TARGET_GAP_B=50.0           # $: |btc - target| threshold
+STRAT_B_SUSTAIN_S=10.0            # s: required continuous duration above/below the band
+
+# Exit
+STRAT_TAKE_PROFIT=0.08            # share-price gain (best_bid - entry_price) that triggers sell
+STRAT_FLUSH_WINDOW_S=10.0         # s: at T<=this, flush underwater positions; winners hold to resolution
+
+# Entry filters
+STRAT_MAX_ENTRY_PRICE=0.90        # don't enter above this share price
+STRAT_MIN_TIME_TO_CLOSE_S=30.0    # s: don't enter inside the last N seconds of the window
+STRAT_DEAD_ZONE=10.0              # $: don't enter if |btc - target| is smaller than this
 ```
 
 Read in `config.py`:
 
 ```python
-STRAT_ENABLED   = os.getenv("STRAT_ENABLED", "0") == "1"
-STRAT_SIZE_USD  = float(os.getenv("STRAT_SIZE_USD", "5.0"))
+from strategy import StratCfg  # pure dataclass, no I/O — safe to import
+
+STRAT_ENABLED  = os.getenv("STRAT_ENABLED", "0") == "1"
+STRAT_SIZE_USD = float(os.getenv("STRAT_SIZE_USD", "5.0"))
+
+STRAT_CFG = StratCfg(
+    avg_gap            = float(os.getenv("STRAT_AVG_GAP",            "5.0")),
+    target_gap_a       = float(os.getenv("STRAT_TARGET_GAP_A",       "10.0")),
+    target_gap_b       = float(os.getenv("STRAT_TARGET_GAP_B",       "50.0")),
+    b_sustain_seconds  = float(os.getenv("STRAT_B_SUSTAIN_S",        "10.0")),
+    take_profit        = float(os.getenv("STRAT_TAKE_PROFIT",        "0.08")),
+    max_entry_price    = float(os.getenv("STRAT_MAX_ENTRY_PRICE",    "0.90")),
+    min_time_to_close  = float(os.getenv("STRAT_MIN_TIME_TO_CLOSE_S","30.0")),
+    dead_zone          = float(os.getenv("STRAT_DEAD_ZONE",          "10.0")),
+    flush_window_s     = float(os.getenv("STRAT_FLUSH_WINDOW_S",     "10.0")),
+)
 ```
 
-`STRAT_CFG = StratCfg()` (defaults) — exposed as a module-level constant. No env tuning of the strategy parameters in v1; if you want to experiment, edit the defaults.
+`strategy.py` has no env knowledge — `StratCfg` is a pure frozen dataclass. `config.py` is the only place env vars are read; `engine.py` imports `STRAT_CFG` and passes it into `compute_actions(state, STRAT_CFG, now)`. This keeps the strategy module testable without touching the environment.
+
+On startup the engine logs the active config so it's auditable from the log scrollback:
+`strategy  cfg avg_gap=5.0 target_gap_a=10.0 target_gap_b=50.0 sustain=10.0s tp=0.08 max_entry=0.90 min_t=30.0s dead_zone=10.0 flush=10.0s size=$5.00`.
 
 ### UI surface
 
@@ -302,6 +339,5 @@ The following will NOT be in this build. Adding any of them requires a separate 
 - A persistent UI panel showing open paper positions or daily PnL.
 - Stop-loss separate from window-end flush.
 - Trailing stops.
-- Strategy parameter tuning via env vars (only STRAT_ENABLED + STRAT_SIZE_USD are exposed).
 - Multiple simultaneous strategies per side beyond A and B.
 - Backtesting against historical data.
