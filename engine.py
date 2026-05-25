@@ -1029,16 +1029,20 @@ class BotEngine:
         # spot_history is a deque internally for O(1) trim; coerce to list so
         # JSON serialization works.
         state["spot_history"] = list(self.state.spot_history)
-        # Strategy v4: strip fields that don't JSON-serialize (deque) or
-        # leak internal detail the FE doesn't render (band timers, full
-        # paper-position dataclass). Keep paper_balance + paper_realized_pnl
-        # so the PriceBar can show them in paper mode.
+        # Strategy v4: strip all paper state from `state` and re-emit it in a
+        # dedicated `strategy` sub-dict next to it. The standalone `strategy`
+        # WS event broadcast by _broadcast_strategy_state can race with WS
+        # connect (worker fires it at startup, FE may not have subscribed yet),
+        # so the snapshot is the only reliable "initial paper state" channel
+        # for new clients.
         for k in (
             "last_10_prices",
             "paper_up",
             "paper_down",
             "btc_above_band_since",
             "btc_below_band_since",
+            "paper_balance",
+            "paper_realized_pnl",
         ):
             state.pop(k, None)
         return {
@@ -1047,5 +1051,14 @@ class BotEngine:
             "data": {
                 "state": state,
                 "logs":  list(self._log_buffer),
+                "strategy": {
+                    "enabled":        STRAT_ENABLED,
+                    "size_usd":       STRAT_SIZE_USD,
+                    "latency_ms":     STRAT_LATENCY_MS,
+                    "balance":        self.state.paper_balance,
+                    "realized_pnl":   self.state.paper_realized_pnl,
+                    "has_paper_up":   self.state.paper_up   is not None,
+                    "has_paper_down": self.state.paper_down is not None,
+                },
             },
         }

@@ -187,14 +187,19 @@ function applyState(state: WireEngineState): Partial<State> {
     portfolioVal:     state.portfolio_val,
     positions:        state.positions.map(positionFromWire),
     orders:           state.open_orders.map(orderFromWire),
-    // Paper-strategy balance/PnL hitch a ride on the snapshot. The dedicated
-    // `strategy` event (with the full enabled/sizeUsd/latency picture)
-    // arrives moments later and updates the rest of the slice.
-    strategy: {
-      ...emptyStrategy,
-      balance:     state.paper_balance     ?? 0,
-      realizedPnl: state.paper_realized_pnl ?? 0,
-    },
+  };
+}
+
+function strategyFromWire(s: import('./types').WireStrategy | undefined): Strategy {
+  if (!s) return { ...emptyStrategy };
+  return {
+    enabled:      s.enabled,
+    sizeUsd:      s.size_usd,
+    latencyMs:    s.latency_ms,
+    balance:      s.balance,
+    realizedPnl:  s.realized_pnl,
+    hasPaperUp:   s.has_paper_up,
+    hasPaperDown: s.has_paper_down,
   };
 }
 
@@ -276,6 +281,7 @@ export function applyEvent(ev: WireEvent): void {
       set({
         ...applyState(ev.data.state),
         logs: ev.data.logs.map(l => ({ ...l })),
+        strategy: strategyFromWire(ev.data.strategy),
         serverTimeOffsetMs: ev.ts * 1000 - Date.now(),
       });
       return;

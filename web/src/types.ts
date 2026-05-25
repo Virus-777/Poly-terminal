@@ -53,9 +53,6 @@ export interface WireEngineState {
   portfolio_val:       number;
   positions:           WirePosition[];
   open_orders:         WireOpenOrder[];
-  // Strategy v4 (paper) state. Present when STRAT_ENABLED on the server.
-  paper_balance?:       number;
-  paper_realized_pnl?:  number;
 }
 
 export interface WireStrategy {
@@ -78,7 +75,11 @@ export interface WireLogEntry {
 export interface WireSnapshot {
   type: 'snapshot';
   ts:   number;
-  data: { state: WireEngineState; logs: WireLogEntry[] };
+  data: {
+    state:     WireEngineState;
+    logs:      WireLogEntry[];
+    strategy?: WireStrategy;
+  };
 }
 
 export type WireEvent =
