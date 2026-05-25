@@ -37,7 +37,15 @@ function maxKey(m: Map<number, number>): number {
   return r;
 }
 
-/** Pure function: read state, return action list. No I/O, no mutation. */
+/**
+ * Pure function: read state, return entry-action list. No I/O, no mutation.
+ *
+ * Returns ONLY `BuyUp` / `BuyDown` actions (Strategy A and B entries).
+ * Exits (`SellUp` / `SellDown` for take-profit and flush-loser) are dispatched
+ * from `engine.flushOrderBook` so they react on order-book updates instead of
+ * waiting for the next BTC tick.
+ */
+// Virus Checked
 export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now: number): Action[] {
   if (state.market === null) return [];
 
@@ -55,14 +63,15 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
     && tRemaining > cfg.minTimeToClose
     && target > 0.0;
 
-  const avg10 = state.last10Prices.length === 10
-    ? state.last10Prices.reduce((s, x) => s + x, 0) / 10
+  const last10Prices = state.last10Prices.slice(1);
+  const avg10 = last10Prices.length === 10
+    ? last10Prices.reduce((s, x) => s + x, 0) / 10
     : 0;
 
   // Strategy A (UP)
   if (!upPending && commonGates && state.last10Prices.length === 10 && state.upAsks.size > 0) {
     const bestAsk = minKey(state.upAsks);
-    if (btc > avg10 + cfg.avgGap
+    if (btc > avg10 + cfg.avgGap        // BTC price is above 10-period average by avgGap (e.g. $20)
         && avg10 > target + cfg.targetGapA
         && bestAsk <= cfg.maxEntryPrice) {
       actions.push({ kind: 'BuyUp', trigger: 'strat_a' });
@@ -103,37 +112,7 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
     }
   }
 
-  // Exit: take profit (UP)
-  if (state.paperUp !== null && state.upBids.size > 0) {
-    const bestBid = maxKey(state.upBids);
-    if (bestBid >= state.paperUp.entryPrice + cfg.takeProfit) {
-      actions.push({ kind: 'SellUp', reason: 'take_profit' });
-    }
-  }
-
-  // Exit: take profit (DOWN)
-  if (state.paperDown !== null && state.downBids.size > 0) {
-    const bestBid = maxKey(state.downBids);
-    if (bestBid >= state.paperDown.entryPrice + cfg.takeProfit) {
-      actions.push({ kind: 'SellDown', reason: 'take_profit' });
-    }
-  }
-
-  // Exit: flush losers UP
-  if (state.paperUp !== null && state.upBids.size > 0 && tRemaining <= cfg.flushWindowS) {
-    const bestBid = maxKey(state.upBids);
-    if (bestBid < state.paperUp.entryPrice) {
-      actions.push({ kind: 'SellUp', reason: 'flush_loser' });
-    }
-  }
-
-  // Exit: flush losers DOWN
-  if (state.paperDown !== null && state.downBids.size > 0 && tRemaining <= cfg.flushWindowS) {
-    const bestBid = maxKey(state.downBids);
-    if (bestBid < state.paperDown.entryPrice) {
-      actions.push({ kind: 'SellDown', reason: 'flush_loser' });
-    }
-  }
+  // Exits live in engine.checkPaperExits — see flushOrderBook.
 
   return actions;
 }

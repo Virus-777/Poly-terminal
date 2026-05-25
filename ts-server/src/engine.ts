@@ -223,6 +223,7 @@ export class BotEngine {
   }
 
   // Stubs filled in later tasks
+  // Virus Checked
   onSpotTick(price: number): void {
     const prev = this.state.btcPrice || price;
     this.state.btcPrev = prev;
@@ -244,18 +245,19 @@ export class BotEngine {
     }
 
     // Strategy v4 state maintenance
-    this.state.last10Prices.push(price);
-    if (this.state.last10Prices.length > 10) this.state.last10Prices.shift();
+    this.state.last10Prices.unshift(price);
+    if (this.state.last10Prices.length > 11) this.state.last10Prices.pop();
 
     if (this.state.market !== null && this.state.targetPrice > 0) {
       const tp = this.state.targetPrice;
       const gapB = STRAT_CFG.targetGapB;
-      if (price >= tp + gapB) {
+      if (price >= tp + gapB) {     // above $50 than target price
         if (this.state.btcAboveBandSince === 0) this.state.btcAboveBandSince = now;
       } else {
         this.state.btcAboveBandSince = 0;
       }
-      if (price <= tp - gapB) {
+
+      if (price <= tp - gapB) {     // below $50 than target price
         if (this.state.btcBelowBandSince === 0) this.state.btcBelowBandSince = now;
       } else {
         this.state.btcBelowBandSince = 0;
@@ -314,6 +316,7 @@ export class BotEngine {
       for (const k of m.keys()) { if (!found || k > r) { r = k; found = true; } }
       return found ? r : 0;
     };
+
     this.broadcast({
       type: 'orderbook',
       ts: Date.now() / 1000,
@@ -328,6 +331,49 @@ export class BotEngine {
         down_sell: maxKey(s.downBids),
       },
     });
+
+    // Exits react to book updates here rather than waiting for the next BTC
+    // tick to wake the strategy worker — more responsive when the OB moves
+    // faster than the spot feed. Dedupe via inFlight prevents repeat dispatch.
+    this.checkPaperExits();
+  }
+
+  /**
+   * Dispatch take-profit / flush-loser exits when the order book triggers them.
+   * Mirrors the take_profit and flush_loser sections of the Python strategy.
+   * Take-profit and flush-loser are mutually exclusive per side (bestBid can't
+   * be both >= entry+tp AND < entry), so they're checked as if/else-if.
+   */
+  private checkPaperExits(): void {
+    const s = this.state;
+    if (s.market === null) return;
+    if (s.paperUp === null && s.paperDown === null) return;
+
+    const tp = STRAT_CFG.takeProfit;
+    const flushWindow = STRAT_CFG.flushWindowS;
+    const tRemaining = s.market.endTs - (Date.now() / 1000);
+
+    const maxKey = (m: Map<number, number>) => {
+      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
+    };
+
+    if (s.paperUp !== null && s.upBids.size > 0) {
+      const bestBid = maxKey(s.upBids);
+      if (bestBid >= s.paperUp.entryPrice + tp) {
+        this.applyPaperAction({ kind: 'SellUp', reason: 'take_profit' });
+      } else if (tRemaining <= flushWindow && bestBid < s.paperUp.entryPrice) {
+        this.applyPaperAction({ kind: 'SellUp', reason: 'flush_loser' });
+      }
+    }
+
+    if (s.paperDown !== null && s.downBids.size > 0) {
+      const bestBid = maxKey(s.downBids);
+      if (bestBid >= s.paperDown.entryPrice + tp) {
+        this.applyPaperAction({ kind: 'SellDown', reason: 'take_profit' });
+      } else if (tRemaining <= flushWindow && bestBid < s.paperDown.entryPrice) {
+        this.applyPaperAction({ kind: 'SellDown', reason: 'flush_loser' });
+      }
+    }
   }
 
   broadcastStrategyState(): void {
