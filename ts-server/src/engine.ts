@@ -1,0 +1,224 @@
+import { ClobClient } from '@polymarket/clob-client-v2';
+import {
+  STRAT_ENABLED, STRAT_SIZE_USD, STRAT_INITIAL_BALANCE, STRAT_LATENCY_MS,
+} from './config.js';
+import type { BtcMarket, Position, OpenOrder, PaperPosition } from './models.js';
+import type { EngineStateForStrategy, Action } from './strategy.js';
+import { SubscriberQueue } from './util/pubsub.js';
+import { makeDeferred, type Deferred } from './util/deferred.js';
+import {
+  toWireMarket, toWirePosition, toWireOpenOrder, mapToObj, mapToEntries,
+  type WireEvent, type WireLogEntry, type WireEngineState, type WireStrategy,
+} from './wire.js';
+
+// ── EngineState ──────────────────────────────────────────────────────────────
+export type EngineState = EngineStateForStrategy & {
+  btcPrev: number;
+  chainlinkPrice: number;
+  chainlinkTs: number;
+  spotHistory: Array<[number, number]>;
+  spotConnected: boolean;
+  polyConnected: boolean;
+  clobAuthenticated: boolean;
+  targetTs: number;
+  balance: number;
+  portfolioVal: number;
+  positions: Position[];
+  openOrders: OpenOrder[];
+  paperRealizedPnl: number;
+  paperBalance: number;
+};
+
+function freshState(): EngineState {
+  return {
+    btcPrice: 0, btcPrev: 0,
+    targetPrice: 0,
+    chainlinkPrice: 0, chainlinkTs: 0,
+    spotHistory: [],
+    spotConnected: false, polyConnected: false, clobAuthenticated: false,
+    market: null, targetTs: 0,
+    upBids: new Map(), upAsks: new Map(),
+    downBids: new Map(), downAsks: new Map(),
+    balance: -1, portfolioVal: 0,
+    positions: [], openOrders: [],
+    last10Prices: [],
+    paperUp: null, paperDown: null,
+    btcAboveBandSince: 0, btcBelowBandSince: 0,
+    paperRealizedPnl: 0,
+    paperBalance: STRAT_INITIAL_BALANCE,
+  };
+}
+
+// ── TickSignal ──────────────────────────────────────────────────────────────
+class TickSignal {
+  private deferred = makeDeferred<void>();
+  wait(): Promise<void> { return this.deferred.promise; }
+  set(): void {
+    const d = this.deferred;
+    this.deferred = makeDeferred<void>();
+    d.resolve();
+  }
+}
+
+// ── BotEngine ───────────────────────────────────────────────────────────────
+export class BotEngine {
+  static readonly LOG_BUFFER_SIZE = 500;
+
+  readonly state: EngineState = freshState();
+  readonly tickSignal = new TickSignal();
+
+  /** Public for worker access. Set after clob-init succeeds. */
+  clob: ClobClient | null = null;
+
+  private readonly subscribers: SubscriberQueue<WireEvent>[] = [];
+  private readonly logBuffer: WireLogEntry[] = [];
+  private startedAt = 0;
+  private stopped = false;
+  private workerPromises: Promise<void>[] = [];
+  private aborter = new AbortController();
+
+  // Order-book coalescer
+  private obDirty = false;
+  private obTimer: NodeJS.Timeout | null = null;
+
+  // Paper-fill latency dispatch dedupe (per side)
+  readonly inFlight: Map<'up' | 'down', Action> = new Map();
+
+  get signal(): AbortSignal { return this.aborter.signal; }
+  get isStopped(): boolean { return this.stopped; }
+  get uptimeSeconds(): number {
+    return this.startedAt ? (Date.now() / 1000) - this.startedAt : 0;
+  }
+
+  // ── Logging ────────────────────────────────────────────────────────────────
+  log(source: string, msg: string, level: 'info' | 'warn' | 'error' | 'debug' = 'info'): void {
+    const ts = Date.now() / 1000;
+    const entry: WireLogEntry = { ts, source, level, msg };
+    this.logBuffer.push(entry);
+    if (this.logBuffer.length > BotEngine.LOG_BUFFER_SIZE) this.logBuffer.shift();
+    const hh = String(new Date(ts * 1000).getHours()).padStart(2, '0');
+    const mm = String(new Date(ts * 1000).getMinutes()).padStart(2, '0');
+    const ss = String(new Date(ts * 1000).getSeconds()).padStart(2, '0');
+    process.stdout.write(`[${hh}:${mm}:${ss}] ${source.padStart(9)}  ${msg}\n`);
+    this.broadcast({ type: 'log', ts, data: entry });
+  }
+
+  recentLogs(): WireLogEntry[] {
+    return [...this.logBuffer];
+  }
+
+  // ── Pub/sub ────────────────────────────────────────────────────────────────
+  subscribe(): SubscriberQueue<WireEvent> {
+    const q = new SubscriberQueue<WireEvent>(256);
+    this.subscribers.push(q);
+    return q;
+  }
+
+  unsubscribe(q: SubscriberQueue<WireEvent>): void {
+    const i = this.subscribers.indexOf(q);
+    if (i >= 0) this.subscribers.splice(i, 1);
+    q.close();
+  }
+
+  broadcast(event: WireEvent): void {
+    for (const q of this.subscribers) q.push(event);
+  }
+
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
+  async start(spawnWorkers: (engine: BotEngine, signal: AbortSignal) => Promise<void>[]): Promise<void> {
+    this.startedAt = Date.now() / 1000;
+    this.workerPromises = spawnWorkers(this, this.aborter.signal);
+    this.log('engine', 'BotEngine started');
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.aborter.abort();
+    if (this.obTimer) { clearTimeout(this.obTimer); this.obTimer = null; }
+    const settled = Promise.allSettled(this.workerPromises);
+    const timeout = new Promise<void>((res) => setTimeout(res, 5000));
+    await Promise.race([settled, timeout]);
+    this.broadcast({ type: 'shutdown', ts: Date.now() / 1000, data: {} });
+    this.log('engine', 'BotEngine stopped');
+  }
+
+  // ── Snapshot ───────────────────────────────────────────────────────────────
+  snapshot(): WireEvent {
+    const s = this.state;
+    const wireState: WireEngineState = {
+      btc_price: s.btcPrice, btc_prev: s.btcPrev,
+      target_price: s.targetPrice,
+      chainlink_price: s.chainlinkPrice, chainlink_ts: s.chainlinkTs,
+      spot_history: [...s.spotHistory],
+      spot_connected: s.spotConnected,
+      poly_connected: s.polyConnected,
+      clob_authenticated: s.clobAuthenticated,
+      market: s.market ? toWireMarket(s.market) : null,
+      target_ts: s.targetTs,
+      up_bids:   mapToObj(s.upBids),
+      up_asks:   mapToObj(s.upAsks),
+      down_bids: mapToObj(s.downBids),
+      down_asks: mapToObj(s.downAsks),
+      balance: s.balance, portfolio_val: s.portfolioVal,
+      positions: s.positions.map(toWirePosition),
+      open_orders: s.openOrders.map(toWireOpenOrder),
+    };
+    const strategy: WireStrategy = {
+      enabled: STRAT_ENABLED,
+      size_usd: STRAT_SIZE_USD,
+      latency_ms: STRAT_LATENCY_MS,
+      balance: s.paperBalance,
+      realized_pnl: s.paperRealizedPnl,
+      has_paper_up:   s.paperUp   !== null,
+      has_paper_down: s.paperDown !== null,
+    };
+    return {
+      type: 'snapshot',
+      ts: Date.now() / 1000,
+      data: { state: wireState, logs: [...this.logBuffer], strategy },
+    };
+  }
+
+  // ── Connection flags + broadcast helper ────────────────────────────────────
+  setSpotConnected(ok: boolean): void {
+    if (this.state.spotConnected === ok) return;
+    this.state.spotConnected = ok;
+    this.broadcastConnection();
+  }
+
+  setPolyConnected(ok: boolean): void {
+    if (this.state.polyConnected === ok) return;
+    this.state.polyConnected = ok;
+    this.broadcastConnection();
+  }
+
+  setClobAuthenticated(ok: boolean): void {
+    if (this.state.clobAuthenticated === ok) return;
+    this.state.clobAuthenticated = ok;
+    this.broadcastConnection();
+  }
+
+  private broadcastConnection(): void {
+    this.broadcast({
+      type: 'connection',
+      ts: Date.now() / 1000,
+      data: {
+        spot: this.state.spotConnected,
+        poly: this.state.polyConnected,
+        clob: this.state.clobAuthenticated,
+      },
+    });
+  }
+
+  // Stubs filled in later tasks
+  onSpotTick(_price: number): void { /* Task 12 */ }
+  capturetargetFromHistory(): void { /* Task 12 */ }
+  markOrderBookDirty(): void { /* Task 14 */ }
+  broadcastStrategyState(): void { /* Task 13 */ }
+  applyPaperAction(_a: Action): void { /* Task 13 */ }
+  doPaperFill(_a: Action): void { /* Task 13 */ }
+  async onMarketRotation(_m: BtcMarket): Promise<void> { /* Task 15 */ }
+
+  // Exposed for tests
+  get _obDirty() { return this.obDirty; }
+}
