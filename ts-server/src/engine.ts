@@ -1,6 +1,7 @@
 import { ClobClient } from '@polymarket/clob-client-v2';
 import {
   STRAT_ENABLED, STRAT_SIZE_USD, STRAT_INITIAL_BALANCE, STRAT_LATENCY_MS,
+  STRAT_CFG,
 } from './config.js';
 import type { BtcMarket, Position, OpenOrder, PaperPosition } from './models.js';
 import type { EngineStateForStrategy, Action } from './strategy.js';
@@ -211,8 +212,75 @@ export class BotEngine {
   }
 
   // Stubs filled in later tasks
-  onSpotTick(_price: number): void { /* Task 12 */ }
-  capturetargetFromHistory(): void { /* Task 12 */ }
+  onSpotTick(price: number): void {
+    const prev = this.state.btcPrice || price;
+    this.state.btcPrev = prev;
+    this.state.btcPrice = price;
+
+    const now = Date.now() / 1000;
+    this.state.spotHistory.push([now, price]);
+    const cutoff = now - 310;
+    while (this.state.spotHistory.length && this.state.spotHistory[0][0] < cutoff) {
+      this.state.spotHistory.shift();
+    }
+
+    // Cold-start / late-rotation fallback: lock in target_price if we've
+    // crossed the boundary but didn't capture during rotation.
+    if (this.state.targetPrice === 0
+        && this.state.targetTs > 0
+        && now >= this.state.targetTs) {
+      this.capturetargetFromHistory();
+    }
+
+    // Strategy v4 state maintenance
+    this.state.last10Prices.push(price);
+    if (this.state.last10Prices.length > 10) this.state.last10Prices.shift();
+
+    if (this.state.market !== null && this.state.targetPrice > 0) {
+      const tp = this.state.targetPrice;
+      const gapB = STRAT_CFG.targetGapB;
+      if (price >= tp + gapB) {
+        if (this.state.btcAboveBandSince === 0) this.state.btcAboveBandSince = now;
+      } else {
+        this.state.btcAboveBandSince = 0;
+      }
+      if (price <= tp - gapB) {
+        if (this.state.btcBelowBandSince === 0) this.state.btcBelowBandSince = now;
+      } else {
+        this.state.btcBelowBandSince = 0;
+      }
+    }
+    this.tickSignal.set();
+
+    this.broadcast({
+      type: 'btc_tick',
+      ts: now,
+      data: { price, prev },
+    });
+  }
+
+  capturetargetFromHistory(): void {
+    const targetTs = this.state.targetTs;
+    if (!targetTs || this.state.spotHistory.length === 0) return;
+    let bestP: number | null = null;
+    let bestDelta = Infinity;
+    for (const [ts, p] of this.state.spotHistory) {
+      const d = Math.abs(ts - targetTs);
+      if (d < bestDelta) { bestDelta = d; bestP = p; }
+    }
+    if (bestP === null) return;
+    this.state.targetPrice = bestP;
+    const formatted = new Intl.NumberFormat('en-US', {
+      style: 'currency', currency: 'USD',
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(bestP);
+    this.log('market', `Target ${formatted} (Binance @ window open, delta ${bestDelta.toFixed(1)}s)`);
+    this.broadcast({
+      type: 'target',
+      ts: Date.now() / 1000,
+      data: { price: bestP },
+    });
+  }
   markOrderBookDirty(): void { /* Task 14 */ }
   broadcastStrategyState(): void { /* Task 13 */ }
   applyPaperAction(_a: Action): void { /* Task 13 */ }
