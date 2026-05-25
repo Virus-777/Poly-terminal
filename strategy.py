@@ -120,4 +120,15 @@ def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
             actions.append(BuyUp(trigger="strat_b"))
             up_pending = True
 
+    # ── Strategy B (DOWN) — sustained breakout ──────────────────────────────
+    if (not down_pending
+            and common_gates
+            and state.down_asks
+            and state.btc_below_band_since > 0
+            and now - state.btc_below_band_since >= cfg.b_sustain_seconds):
+        best_ask = min(state.down_asks.keys())
+        if best_ask <= cfg.max_entry_price:
+            actions.append(BuyDown(trigger="strat_b"))
+            down_pending = True
+
     return actions

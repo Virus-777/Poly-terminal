@@ -277,3 +277,24 @@ def test_only_one_buy_up_when_both_strategies_would_fire():
     out = compute_actions(s, StratCfg(), now=999_911.0)
     up_buys = [a for a in out if isinstance(a, BuyUp)]
     assert up_buys == [BuyUp(trigger="strat_a")]
+
+
+def test_strat_b_down_fires_after_10s_continuous_below_band():
+    s = _state_for_window(
+        btc=107_340,                        # target-60, below target-50
+        target=107_400,
+        down_asks={0.70: 100.0},
+        btc_below_band_since=999_900.0,
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyDown(trigger="strat_b") in out
+
+
+def test_strat_b_down_does_not_fire_at_9s():
+    s = _state_for_window(
+        btc=107_340, target=107_400,
+        down_asks={0.70: 100.0},
+        btc_below_band_since=999_902.0,
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyDown(trigger="strat_b") not in out
