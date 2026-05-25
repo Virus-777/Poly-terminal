@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import socket
 import time
 
@@ -80,12 +79,8 @@ class EngineState:
 
 
 # ── Log helpers ───────────────────────────────────────────────────────────────
-_MARKUP_RE = re.compile(r"\[/?[\w\s]+\]")
-
-
-def _strip_markup(s: str) -> str:
-    """Remove Rich markup tags like [cyan]…[/cyan]."""
-    return _MARKUP_RE.sub("", s)
+# No Rich-markup stripping: strategy log lines use `[strat_a]`, `[take_profit]`,
+# etc. which would be eaten by a `[\w]+` regex. Callers pass plain strings now.
 
 
 # ── Engine ────────────────────────────────────────────────────────────────────
@@ -887,13 +882,19 @@ class BotEngine:
 
     # ── Logging ───────────────────────────────────────────────────────────────
     def log(self, source: str, msg: str, level: str = "info") -> None:
-        """Append a structured log entry, broadcast it, and print to stdout."""
+        """Append a structured log entry, broadcast it, and print to stdout.
+
+        flush=True forces immediate stdout flush so that `python server.py > f.log`
+        produces realtime output (default buffering can hold for kilobytes).
+        """
         ts = time.time()
-        clean = _strip_markup(msg)
-        entry = {"ts": ts, "source": source, "level": level, "msg": clean}
+        entry = {"ts": ts, "source": source, "level": level, "msg": msg}
         self._log_buffer.append(entry)
-        print(f"[{datetime.fromtimestamp(ts).strftime('%H:%M:%S')}] "
-              f"{source:>9}  {clean}")
+        print(
+            f"[{datetime.fromtimestamp(ts).strftime('%H:%M:%S')}] "
+            f"{source:>9}  {msg}",
+            flush=True,
+        )
         self.broadcast({"type": "log", "ts": ts, "data": entry})
 
     def recent_logs(self) -> list[dict]:

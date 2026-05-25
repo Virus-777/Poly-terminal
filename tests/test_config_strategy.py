@@ -10,6 +10,10 @@ def _reload_config(monkeypatch, **env):
             monkeypatch.delenv(k, raising=False)
         else:
             monkeypatch.setenv(k, v)
+    # Stub load_dotenv so the .env file can't re-inject values we just cleared.
+    # Patch at the source module so reimport during importlib.reload picks it up.
+    import dotenv
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **kw: False)
     import config
     return importlib.reload(config)
 
