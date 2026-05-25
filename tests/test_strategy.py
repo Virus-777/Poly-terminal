@@ -338,3 +338,46 @@ def test_take_profit_down_fires_when_bid_reaches_entry_plus_8c():
     )
     out = compute_actions(s, StratCfg(), now=999_950.0)
     assert SellDown(reason="take_profit") in out
+
+
+def test_flush_loser_up_fires_at_window_end_when_underwater():
+    s = _state_for_window(
+        btc=107_400, target=107_400,
+        up_bids={0.40: 100.0},              # best bid 0.40 < entry 0.45
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+        end_ts=1_000_000.0,
+    )
+    # t_remaining = 5s (< 10s flush window)
+    out = compute_actions(s, StratCfg(), now=999_995.0)
+    assert SellUp(reason="flush_loser") in out
+
+
+def test_flush_loser_up_does_not_fire_when_winning():
+    s = _state_for_window(
+        btc=107_400, target=107_400,
+        up_bids={0.46: 100.0},              # best bid 0.46 >= entry 0.45
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_995.0)
+    assert SellUp(reason="flush_loser") not in out
+
+
+def test_flush_loser_up_does_not_fire_outside_window():
+    s = _state_for_window(
+        btc=107_400, target=107_400,
+        up_bids={0.40: 100.0},
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    # t_remaining = 20s (> 10s flush window)
+    out = compute_actions(s, StratCfg(), now=999_980.0)
+    assert SellUp(reason="flush_loser") not in out
+
+
+def test_flush_loser_down_fires_at_window_end_when_underwater():
+    s = _state_for_window(
+        btc=107_400, target=107_400,
+        down_bids={0.40: 100.0},
+        paper_down=PaperPosition("down", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_995.0)
+    assert SellDown(reason="flush_loser") in out
