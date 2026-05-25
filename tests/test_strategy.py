@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from engine import EngineState
-from models import BtcMarket
+from models import BtcMarket, PaperPosition
 from strategy import BuyUp, BuyDown, SellUp, SellDown, StratCfg, compute_actions
 
 
@@ -138,7 +138,6 @@ def test_strat_a_up_blocked_by_min_time_to_close():
 
 
 def test_strat_a_up_blocked_by_existing_position():
-    from models import PaperPosition
     s = _state_for_window(
         btc=107_500, target=107_400,
         last_10=[107_493] * 10,
@@ -153,5 +152,16 @@ def test_strat_a_up_blocked_when_no_ask_liquidity():
         btc=107_500, target=107_400,
         last_10=[107_493] * 10,
         up_asks={},                          # empty book
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_up_blocked_when_target_not_set():
+    """Cold start: target_price not yet captured (=0.0). No entry should fire."""
+    s = _state_for_window(
+        btc=107_500,
+        target=0.0,                          # target not yet captured
+        last_10=[107_493] * 10,
+        up_asks={0.50: 100.0},
     )
     assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []

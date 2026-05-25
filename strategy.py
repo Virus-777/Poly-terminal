@@ -77,14 +77,18 @@ def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
     down_pending = state.paper_down is not None
 
     # Shared entry-side gates (apply to both A and B entries).
-    common_gates = (not in_dead_zone) and (t_remaining > cfg.min_time_to_close)
+    common_gates = (
+        (not in_dead_zone)
+        and (t_remaining > cfg.min_time_to_close)
+        and (target > 0.0)
+    )
 
     # ── Strategy A (UP) ────────────────────────────────────────────────────
     if (not up_pending
             and common_gates
             and len(state.last_10_prices) == 10
             and state.up_asks):
-        avg = sum(state.last_10_prices) / 10
+        avg = sum(state.last_10_prices) / len(state.last_10_prices)
         best_ask = min(state.up_asks.keys())
         if (btc > avg + cfg.avg_gap
                 and avg > target + cfg.target_gap_a
