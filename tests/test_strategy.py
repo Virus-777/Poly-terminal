@@ -165,3 +165,33 @@ def test_strat_a_up_blocked_when_target_not_set():
         up_asks={0.50: 100.0},
     )
     assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_down_fires_under_canonical_conditions():
+    s = _state_for_window(
+        btc=107_300,                        # 7 below avg (107)
+        target=107_400,
+        last_10=[107_307] * 10,             # avg = 107_307 (10+ below target-10)
+        down_asks={0.50: 100.0},
+    )
+    out = compute_actions(s, StratCfg(), now=1_000_000.0 - 200)
+    assert out == [BuyDown(trigger="strat_a")]
+
+
+def test_strat_a_down_blocked_by_dead_zone():
+    s = _state_for_window(
+        btc=107_395, target=107_400,        # gap = 5, < 10 = dead zone
+        last_10=[107_400] * 10,
+        down_asks={0.50: 100.0},
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_down_blocked_by_existing_position():
+    s = _state_for_window(
+        btc=107_300, target=107_400,
+        last_10=[107_307] * 10,
+        down_asks={0.50: 100.0},
+        paper_down=PaperPosition("down", 0.45, 11.1, 999_999.0, "strat_a"),
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []

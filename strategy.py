@@ -96,4 +96,17 @@ def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
             actions.append(BuyUp(trigger="strat_a"))
             up_pending = True
 
+    # ── Strategy A (DOWN) ──────────────────────────────────────────────────
+    if (not down_pending
+            and common_gates
+            and len(state.last_10_prices) == 10
+            and state.down_asks):
+        avg = sum(state.last_10_prices) / len(state.last_10_prices)
+        best_ask = min(state.down_asks.keys())
+        if (btc < avg - cfg.avg_gap
+                and avg < target - cfg.target_gap_a
+                and best_ask <= cfg.max_entry_price):
+            actions.append(BuyDown(trigger="strat_a"))
+            down_pending = True
+
     return actions
