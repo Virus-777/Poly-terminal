@@ -32,8 +32,12 @@ OUTCOME_TOKEN_DECIMALS = 6
 # StratCfg is imported from strategy.py; it's a pure dataclass with no I/O.
 from strategy import StratCfg
 
-STRAT_ENABLED  = os.getenv("STRAT_ENABLED", "0") == "1"
-STRAT_SIZE_USD = float(os.getenv("STRAT_SIZE_USD", "5.0"))
+STRAT_ENABLED          = os.getenv("STRAT_ENABLED", "0") == "1"
+STRAT_SIZE_USD         = float(os.getenv("STRAT_SIZE_USD", "5.0"))
+STRAT_INITIAL_BALANCE  = float(os.getenv("STRAT_INITIAL_BALANCE", "50.0"))
+# Round-trip latency from decision to fill (ms). Simulates real Polymarket
+# taker-order latency so paper PnL reflects what live trading would do.
+STRAT_LATENCY_MS       = float(os.getenv("STRAT_LATENCY_MS", "200"))
 
 STRAT_CFG = StratCfg(
     avg_gap            = float(os.getenv("STRAT_AVG_GAP",             "5.0")),

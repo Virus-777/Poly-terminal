@@ -33,6 +33,8 @@ from config import (
     SIG_TYPE,
     STRAT_CFG,
     STRAT_ENABLED,
+    STRAT_INITIAL_BALANCE,
+    STRAT_LATENCY_MS,
     STRAT_SIZE_USD,
     WALLET_ADDR,
 )
@@ -76,6 +78,7 @@ class EngineState:
     btc_above_band_since:  float = 0.0
     btc_below_band_since:  float = 0.0
     paper_realized_pnl:    float = 0.0
+    paper_balance:         float = 0.0  # initialized to STRAT_INITIAL_BALANCE in BotEngine.__init__
 
 
 # ── Log helpers ───────────────────────────────────────────────────────────────
@@ -101,7 +104,14 @@ class BotEngine:
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
         self._tick_event = asyncio.Event()
+        # Per-side in-flight dispatch dedupe for the latency simulator:
+        # key is "up"/"down", value is the pending Action. Cleared when the
+        # delayed fill finalizes.
+        self._in_flight: dict[str, "Action"] = {}
         self._clob = None  # Optional[ClobClient]
+        # Paper-strategy starting balance. Real CLOB balance lives in
+        # state.balance and comes from py_clob_client_v2.get_balance_allowance.
+        self.state.paper_balance = STRAT_INITIAL_BALANCE
 
     # ── Worker: Binance BTC/USDT @trade WebSocket ────────────────────────────
     async def _worker_binance(self) -> None:
@@ -224,58 +234,109 @@ class BotEngine:
         })
 
     def _apply_paper_action(self, a: Action) -> None:
-        """Simulate fills for a strategy action against the live order book.
+        """Dispatch a strategy action to the latency-simulated fill task.
 
-        Buys hit the best ask; sells hit the best bid. If the relevant side
-        of the book is empty, the action is silently skipped — the next tick
-        will re-evaluate. Logs every fill under the 'strategy' source.
+        Per-side dedupe: only one Action (buy or sell) is in flight per side
+        at a time; new dispatches on a side already in flight are silently
+        dropped. Realistic — a real venue would queue the second order but
+        the strategy logic would never legitimately fire a second one anyway
+        (the position-pending state covers both ends).
+
+        For buys, also short-circuits on insufficient paper balance.
+        """
+        side = "up" if isinstance(a, (BuyUp, SellUp)) else "down"
+        if side in self._in_flight:
+            return
+        if isinstance(a, (BuyUp, BuyDown)):
+            if self.state.paper_balance < STRAT_SIZE_USD:
+                self.log(
+                    "strategy",
+                    f"Paper {type(a).__name__} skipped: balance "
+                    f"${self.state.paper_balance:.2f} < entry ${STRAT_SIZE_USD:.2f} "
+                    f"[{a.trigger}]",
+                    level="warn",
+                )
+                return
+        self._in_flight[side] = a
+        asyncio.create_task(
+            self._finalize_paper_fill(a, side),
+            name=f"paper-fill-{side}-{type(a).__name__}",
+        )
+
+    async def _finalize_paper_fill(self, a: "Action", side: str) -> None:
+        """Sleep STRAT_LATENCY_MS, then attempt the fill against the CURRENT book."""
+        try:
+            await asyncio.sleep(STRAT_LATENCY_MS / 1000.0)
+            if self._stopped:
+                return
+            self._do_paper_fill(a)
+        finally:
+            self._in_flight.pop(side, None)
+
+    def _do_paper_fill(self, a: Action) -> None:
+        """Synchronous fill against current book state. Updates paper_balance,
+        paper_realized_pnl, paper_up/paper_down. Broadcasts a strategy event
+        on every successful fill. Pure local function — no I/O beyond logging.
         """
         now = time.time()
 
         if isinstance(a, BuyUp):
             if not self.state.up_asks:
+                self.log("strategy",
+                         f"Paper BUY UP rejected: no UP asks "
+                         f"({STRAT_LATENCY_MS:.0f}ms after signal) [{a.trigger}]",
+                         level="warn")
                 return
             best_ask = min(self.state.up_asks.keys())
             size_shares = STRAT_SIZE_USD / best_ask
             self.state.paper_up = PaperPosition(
-                side="up",
-                entry_price=best_ask,
-                size_shares=size_shares,
-                entry_ts=now,
-                trigger=a.trigger,
+                side="up", entry_price=best_ask, size_shares=size_shares,
+                entry_ts=now, trigger=a.trigger,
             )
+            self.state.paper_balance -= STRAT_SIZE_USD
             self.log(
                 "strategy",
                 f"Paper BUY UP @ {best_ask:.4f} size {size_shares:.2f}sh "
-                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}]",
+                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}] bal ${self.state.paper_balance:.2f}",
             )
+            self._broadcast_strategy_state()
             return
 
         if isinstance(a, BuyDown):
             if not self.state.down_asks:
+                self.log("strategy",
+                         f"Paper BUY DOWN rejected: no DOWN asks "
+                         f"({STRAT_LATENCY_MS:.0f}ms after signal) [{a.trigger}]",
+                         level="warn")
                 return
             best_ask = min(self.state.down_asks.keys())
             size_shares = STRAT_SIZE_USD / best_ask
             self.state.paper_down = PaperPosition(
-                side="down",
-                entry_price=best_ask,
-                size_shares=size_shares,
-                entry_ts=now,
-                trigger=a.trigger,
+                side="down", entry_price=best_ask, size_shares=size_shares,
+                entry_ts=now, trigger=a.trigger,
             )
+            self.state.paper_balance -= STRAT_SIZE_USD
             self.log(
                 "strategy",
                 f"Paper BUY DOWN @ {best_ask:.4f} size {size_shares:.2f}sh "
-                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}]",
+                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}] bal ${self.state.paper_balance:.2f}",
             )
+            self._broadcast_strategy_state()
             return
 
         if isinstance(a, SellUp):
             pos = self.state.paper_up
             if pos is None or not self.state.up_bids:
+                if pos is not None:
+                    self.log("strategy",
+                             f"Paper SELL UP rejected: no UP bids "
+                             f"({STRAT_LATENCY_MS:.0f}ms after signal) [{a.reason}]",
+                             level="warn")
                 return
             best_bid = max(self.state.up_bids.keys())
-            pnl = (best_bid - pos.entry_price) * pos.size_shares
+            proceeds = best_bid * pos.size_shares
+            pnl = proceeds - STRAT_SIZE_USD
+            self.state.paper_balance += proceeds
             self.state.paper_realized_pnl += pnl
             self.state.paper_up = None
             sign = "+" if pnl >= 0 else ""
@@ -284,16 +345,25 @@ class BotEngine:
             self.log(
                 "strategy",
                 f"Paper SELL UP @ {best_bid:.4f} size {pos.size_shares:.2f}sh "
-                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f}",
+                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f} "
+                f"bal ${self.state.paper_balance:.2f}",
             )
+            self._broadcast_strategy_state()
             return
 
         if isinstance(a, SellDown):
             pos = self.state.paper_down
             if pos is None or not self.state.down_bids:
+                if pos is not None:
+                    self.log("strategy",
+                             f"Paper SELL DOWN rejected: no DOWN bids "
+                             f"({STRAT_LATENCY_MS:.0f}ms after signal) [{a.reason}]",
+                             level="warn")
                 return
             best_bid = max(self.state.down_bids.keys())
-            pnl = (best_bid - pos.entry_price) * pos.size_shares
+            proceeds = best_bid * pos.size_shares
+            pnl = proceeds - STRAT_SIZE_USD
+            self.state.paper_balance += proceeds
             self.state.paper_realized_pnl += pnl
             self.state.paper_down = None
             sign = "+" if pnl >= 0 else ""
@@ -302,18 +372,38 @@ class BotEngine:
             self.log(
                 "strategy",
                 f"Paper SELL DOWN @ {best_bid:.4f} size {pos.size_shares:.2f}sh "
-                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f}",
+                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f} "
+                f"bal ${self.state.paper_balance:.2f}",
             )
+            self._broadcast_strategy_state()
             return
+
+    def _broadcast_strategy_state(self) -> None:
+        """Emit a `strategy` event with the current paper-mode state."""
+        self.broadcast({
+            "type": "strategy",
+            "ts":   time.time(),
+            "data": {
+                "enabled":       STRAT_ENABLED,
+                "size_usd":      STRAT_SIZE_USD,
+                "latency_ms":    STRAT_LATENCY_MS,
+                "balance":       self.state.paper_balance,
+                "realized_pnl":  self.state.paper_realized_pnl,
+                "has_paper_up":   self.state.paper_up   is not None,
+                "has_paper_down": self.state.paper_down is not None,
+            },
+        })
 
     async def _worker_strategy(self) -> None:
         """Evaluate the strategy module on every Binance tick, dispatch actions."""
         if not STRAT_ENABLED:
             self.log("strategy", "STRAT_ENABLED=0 — strategy disabled")
+            self._broadcast_strategy_state()  # tell the FE we're disabled
             return
         self.log(
             "strategy",
-            f"Paper mode, size ${STRAT_SIZE_USD:.2f}, "
+            f"Paper mode, balance ${self.state.paper_balance:.2f}, "
+            f"size ${STRAT_SIZE_USD:.2f}, latency {STRAT_LATENCY_MS:.0f}ms, "
             f"avg_gap=${STRAT_CFG.avg_gap:.1f} "
             f"target_gap_a=${STRAT_CFG.target_gap_a:.1f} "
             f"target_gap_b=${STRAT_CFG.target_gap_b:.1f} "
@@ -324,6 +414,7 @@ class BotEngine:
             f"dead_zone=${STRAT_CFG.dead_zone:.1f} "
             f"flush={STRAT_CFG.flush_window_s:.0f}s",
         )
+        self._broadcast_strategy_state()  # initial state for the FE
         while not self._stopped:
             await self._tick_event.wait()
             self._tick_event.clear()
@@ -366,11 +457,13 @@ class BotEngine:
     async def _on_market_rotation(self, market) -> None:
         # Strategy v4: any paper position still held at rotation time gets
         # flushed at the current best bid as the held-to-resolution simulation.
-        # Must happen BEFORE we clear the old books below.
+        # Use _do_paper_fill (sync, no latency) — by rotation time the market
+        # has already resolved, so simulating fill latency on the cleanup is
+        # the wrong model.
         if self.state.paper_up is not None:
-            self._apply_paper_action(SellUp(reason="resolution"))
+            self._do_paper_fill(SellUp(reason="resolution"))
         if self.state.paper_down is not None:
-            self._apply_paper_action(SellDown(reason="resolution"))
+            self._do_paper_fill(SellDown(reason="resolution"))
 
         async with self._lock:
             self.state.up_bids.clear()
@@ -936,16 +1029,16 @@ class BotEngine:
         # spot_history is a deque internally for O(1) trim; coerce to list so
         # JSON serialization works.
         state["spot_history"] = list(self.state.spot_history)
-        # Strategy v4 state is engine-private; don't pollute the wire
-        # surface (FE doesn't read it). Re-emit it later if you ever add
-        # a paper-positions UI panel.
+        # Strategy v4: strip fields that don't JSON-serialize (deque) or
+        # leak internal detail the FE doesn't render (band timers, full
+        # paper-position dataclass). Keep paper_balance + paper_realized_pnl
+        # so the PriceBar can show them in paper mode.
         for k in (
             "last_10_prices",
             "paper_up",
             "paper_down",
             "btc_above_band_since",
             "btc_below_band_since",
-            "paper_realized_pnl",
         ):
             state.pop(k, None)
         return {
