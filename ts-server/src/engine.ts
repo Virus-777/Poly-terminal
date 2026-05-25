@@ -474,7 +474,30 @@ export class BotEngine {
     }
   }
 
-  async onMarketRotation(_m: BtcMarket): Promise<void> { /* Task 15 */ }
+  async onMarketRotation(market: BtcMarket): Promise<void> {
+    // Flush held paper positions at the current best bid (held-to-resolution
+    // simulation). Sync — no latency wait — because by rotation time the
+    // market has already resolved.
+    if (this.state.paperUp !== null) {
+      this.doPaperFill({ kind: 'SellUp', reason: 'resolution' });
+    }
+    if (this.state.paperDown !== null) {
+      this.doPaperFill({ kind: 'SellDown', reason: 'resolution' });
+    }
+
+    // No async mutex needed: JS event loop is single-threaded — the WS
+    // workers' next handler runs only after this method's microtasks settle.
+    this.state.upBids.clear();
+    this.state.upAsks.clear();
+    this.state.downBids.clear();
+    this.state.downAsks.clear();
+    this.state.targetPrice = 0;
+    this.state.targetTs = market.endTs - 300;
+    // spotHistory intentionally NOT cleared (chart continuity + target lookup).
+    this.state.btcAboveBandSince = 0;
+    this.state.btcBelowBandSince = 0;
+    this.capturetargetFromHistory();
+  }
 
   // Exposed for tests
   get _obDirty() { return this.obDirty; }
