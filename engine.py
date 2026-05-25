@@ -311,6 +311,35 @@ class BotEngine:
             )
             return
 
+    async def _worker_strategy(self) -> None:
+        """Evaluate the strategy module on every Binance tick, dispatch actions."""
+        if not STRAT_ENABLED:
+            self.log("strategy", "STRAT_ENABLED=0 — strategy disabled")
+            return
+        self.log(
+            "strategy",
+            f"Paper mode, size ${STRAT_SIZE_USD:.2f}, "
+            f"avg_gap=${STRAT_CFG.avg_gap:.1f} "
+            f"target_gap_a=${STRAT_CFG.target_gap_a:.1f} "
+            f"target_gap_b=${STRAT_CFG.target_gap_b:.1f} "
+            f"sustain={STRAT_CFG.b_sustain_seconds:.0f}s "
+            f"tp={STRAT_CFG.take_profit:.2f} "
+            f"max_entry={STRAT_CFG.max_entry_price:.2f} "
+            f"min_t={STRAT_CFG.min_time_to_close:.0f}s "
+            f"dead_zone=${STRAT_CFG.dead_zone:.1f} "
+            f"flush={STRAT_CFG.flush_window_s:.0f}s",
+        )
+        while not self._stopped:
+            await self._tick_event.wait()
+            self._tick_event.clear()
+            if self._stopped:
+                return
+            if self.state.market is None:
+                continue
+            actions = compute_actions(self.state, STRAT_CFG, time.time())
+            for a in actions:
+                self._apply_paper_action(a)
+
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
         last_slug = ""
@@ -813,6 +842,7 @@ class BotEngine:
         self._tasks.append(asyncio.create_task(self._worker_clob_init(),        name="clob-init"))
         self._tasks.append(asyncio.create_task(self._worker_positions_loop(),   name="positions-loop"))
         self._tasks.append(asyncio.create_task(self._worker_preflight(),        name="preflight"))
+        self._tasks.append(asyncio.create_task(self._worker_strategy(),         name="strategy"))
         self.log("engine", "BotEngine started")
 
     async def stop(self) -> None:

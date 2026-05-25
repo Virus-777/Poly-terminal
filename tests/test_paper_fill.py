@@ -70,3 +70,46 @@ def test_apply_buy_down_and_sell_down_mirror():
     assert eng.state.paper_down is None
     # PnL = (0.60 - 0.50) * (5.0/0.50) = 0.10 * 10 = 1.00
     assert eng.state.paper_realized_pnl == pytest.approx(1.00)
+
+
+import asyncio
+
+
+@pytest.mark.asyncio
+async def test_worker_strategy_short_circuits_when_disabled(monkeypatch):
+    monkeypatch.setattr("engine.STRAT_ENABLED", False)
+    eng = BotEngine()
+    # Should return immediately, no exceptions.
+    await asyncio.wait_for(eng._worker_strategy(), timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_worker_strategy_dispatches_actions_on_tick(monkeypatch):
+    monkeypatch.setattr("engine.STRAT_ENABLED", True)
+    eng = BotEngine()
+    # Set up state so Strategy A UP fires on the next tick.
+    from models import BtcMarket
+    eng.state.market = BtcMarket(
+        slug="btc-updown-5m-test", condition_id="0xc",
+        up_token="0xup", down_token="0xdown",
+        end_ts=1_000_000.0,
+    )
+    eng.state.btc_price = 107_500
+    eng.state.target_price = 107_400
+    eng.state.up_asks = {0.50: 100.0}
+    from collections import deque
+    eng.state.last_10_prices = deque([107_493] * 10, maxlen=10)
+
+    monkeypatch.setattr("engine.time.time", lambda: 1_000_000.0 - 200)
+
+    # Trigger one iteration then stop the loop.
+    eng._tick_event.set()
+    task = asyncio.create_task(eng._worker_strategy())
+    await asyncio.sleep(0.05)
+    eng._stopped = True
+    eng._tick_event.set()
+    await asyncio.wait_for(task, timeout=1.0)
+
+    # The strategy fired BuyUp(strat_a) → paper_up populated.
+    assert eng.state.paper_up is not None
+    assert eng.state.paper_up.trigger == "strat_a"
