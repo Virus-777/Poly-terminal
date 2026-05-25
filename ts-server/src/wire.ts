@@ -4,7 +4,7 @@
 // The frontend reads these keys exactly — every renaming here is load-bearing.
 
 import type {
-  BtcMarket, Position, OpenOrder, PaperPosition,
+  BtcMarket, Position, OpenOrder,
 } from './models.js';
 import { positionPnl, positionPnlPct } from './models.js';
 
