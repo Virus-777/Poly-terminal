@@ -243,6 +243,10 @@ class BotEngine:
         (the position-pending state covers both ends).
 
         For buys, also short-circuits on insufficient paper balance.
+
+        Logs the SIGNAL at this point (after dedupe + balance check, before
+        the 200ms latency wait) so the dashboard can pop a toast and the
+        operator can see signals separately from fills.
         """
         side = "up" if isinstance(a, (BuyUp, SellUp)) else "down"
         if side in self._in_flight:
@@ -257,11 +261,29 @@ class BotEngine:
                     level="warn",
                 )
                 return
+        self._log_signal(a)
         self._in_flight[side] = a
         asyncio.create_task(
             self._finalize_paper_fill(a, side),
             name=f"paper-fill-{side}-{type(a).__name__}",
         )
+
+    def _log_signal(self, a: Action) -> None:
+        """Emit a 'Signal: …' log entry when a strategy action is dispatched.
+
+        Fires once per dispatched action (the dedupe in _apply_paper_action
+        ensures we don't spam during the 200ms latency window). The actual
+        fill log arrives ~200ms later from _do_paper_fill, so the timestamp
+        gap between Signal and Paper-BUY/SELL lines shows the latency cost.
+        """
+        if isinstance(a, BuyUp):
+            self.log("strategy", f"Signal: BUY UP [{a.trigger}]")
+        elif isinstance(a, BuyDown):
+            self.log("strategy", f"Signal: BUY DOWN [{a.trigger}]")
+        elif isinstance(a, SellUp):
+            self.log("strategy", f"Signal: SELL UP [{a.reason}]")
+        elif isinstance(a, SellDown):
+            self.log("strategy", f"Signal: SELL DOWN [{a.reason}]")
 
     async def _finalize_paper_fill(self, a: "Action", side: str) -> None:
         """Sleep STRAT_LATENCY_MS, then attempt the fill against the CURRENT book."""

@@ -7,6 +7,7 @@ import OrderBook from './components/OrderBook';
 import PositionsTable from './components/PositionsTable';
 import OrdersTable from './components/OrdersTable';
 import LogPanel from './components/LogPanel';
+import ToastHost from './components/ToastHost';
 
 function ConnectionBanner() {
   const ws = useStore(s => s.conn.ws);
@@ -31,6 +32,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-bg text-white">
       <ConnectionBanner />
+      <ToastHost />
 
       <PriceBar />
 
