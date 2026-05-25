@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 // Both src/ (tsx) and dist/ (compiled) are one level under ts-server/,
-// so two levels up always lands at the project root.
+// so one level up lands at ts-server/. Falls back to the project-root .env
+// if ts-server/.env doesn't exist, for parity with the Python build.
+loadEnv({ path: resolve(__dirname, '../.env') });
 loadEnv({ path: resolve(__dirname, '../../.env') });
 
 const env = process.env;
