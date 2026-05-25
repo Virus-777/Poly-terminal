@@ -28,6 +28,25 @@ BINANCE_WS_URL = "wss://stream.binance.com:9443/ws/btcusdt@trade"
 
 OUTCOME_TOKEN_DECIMALS = 6
 
+# ── Strategy v4 (paper) ──────────────────────────────────────────────────────
+# StratCfg is imported from strategy.py; it's a pure dataclass with no I/O.
+from strategy import StratCfg
+
+STRAT_ENABLED  = os.getenv("STRAT_ENABLED", "0") == "1"
+STRAT_SIZE_USD = float(os.getenv("STRAT_SIZE_USD", "5.0"))
+
+STRAT_CFG = StratCfg(
+    avg_gap            = float(os.getenv("STRAT_AVG_GAP",             "5.0")),
+    target_gap_a       = float(os.getenv("STRAT_TARGET_GAP_A",        "10.0")),
+    target_gap_b       = float(os.getenv("STRAT_TARGET_GAP_B",        "50.0")),
+    b_sustain_seconds  = float(os.getenv("STRAT_B_SUSTAIN_S",         "10.0")),
+    take_profit        = float(os.getenv("STRAT_TAKE_PROFIT",         "0.08")),
+    max_entry_price    = float(os.getenv("STRAT_MAX_ENTRY_PRICE",     "0.90")),
+    min_time_to_close  = float(os.getenv("STRAT_MIN_TIME_TO_CLOSE_S", "30.0")),
+    dead_zone          = float(os.getenv("STRAT_DEAD_ZONE",           "10.0")),
+    flush_window_s     = float(os.getenv("STRAT_FLUSH_WINDOW_S",      "10.0")),
+)
+
 # ── Optional CLOB client (read-only consumers only) ───────────────────────────
 try:
     from py_clob_client_v2 import (
