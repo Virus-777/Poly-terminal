@@ -53,11 +53,22 @@ function freshState(): EngineState {
 // ── TickSignal ──────────────────────────────────────────────────────────────
 class TickSignal {
   private deferred = makeDeferred<void>();
-  wait(): Promise<void> { return this.deferred.promise; }
-  set(): void {
-    const d = this.deferred;
+  private signaled = false;
+  /** Mirrors asyncio.Event.wait + clear: returns immediately if signaled, else suspends. */
+  async wait(): Promise<void> {
+    if (this.signaled) {
+      this.signaled = false;
+      return;
+    }
+    await this.deferred.promise;
+    this.signaled = false;
     this.deferred = makeDeferred<void>();
-    d.resolve();
+  }
+  /** Mirrors asyncio.Event.set: idempotent; latches until consumed. */
+  set(): void {
+    if (this.signaled) return;
+    this.signaled = true;
+    this.deferred.resolve();
   }
 }
 
@@ -497,6 +508,9 @@ export class BotEngine {
     this.state.btcAboveBandSince = 0;
     this.state.btcBelowBandSince = 0;
     this.capturetargetFromHistory();
+    // NOTE: Python pre-warms the SDK's per-token cache via get_clob_market_info here.
+    // @polymarket/clob-client-v2 has no such method — the next getOpenOrders pays one
+    // extra HTTP on rotation. Cost is negligible; skipped intentionally.
   }
 
   // Exposed for tests

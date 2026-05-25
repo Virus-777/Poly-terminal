@@ -11,6 +11,7 @@ import { positionPnl, positionPnlPct } from './models.js';
 // ── Wire-side types (mirror web/src/types.ts) ───────────────────────────────
 export type WireMarket = {
   slug: string;
+  condition_id: string;
   end_ts: number;
   up_token: string;
   down_token: string;
@@ -102,6 +103,7 @@ export type WireEvent =
 export function toWireMarket(m: BtcMarket): WireMarket {
   return {
     slug: m.slug,
+    condition_id: m.conditionId,
     end_ts: m.endTs,
     up_token: m.upToken,
     down_token: m.downToken,
