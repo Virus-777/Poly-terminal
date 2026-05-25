@@ -1,0 +1,64 @@
+import { config as loadEnv } from 'dotenv';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+// Both src/ (tsx) and dist/ (compiled) are one level under ts-server/,
+// so two levels up always lands at the project root.
+loadEnv({ path: resolve(__dirname, '../../.env') });
+
+const env = process.env;
+const num = (k: string, d: number) => Number(env[k] ?? d);
+const str = (k: string, d: string) => env[k] ?? d;
+const bool1 = (k: string, d: string) => (env[k] ?? d) === '1';
+
+// ── Wallet credentials ──────────────────────────────────────────────────────
+export const PRIVATE_KEY = str('PRIVATE_KEY', '');
+export const WALLET_ADDR = str('WALLET_ADDRESS', '');
+export const FUNDER_ADDR = str('FUNDER_ADDRESS', WALLET_ADDR);
+export const SIG_TYPE    = num('SIG_TYPE', 0);
+
+// ── Server bind ─────────────────────────────────────────────────────────────
+export const SERVER_HOST = str('SERVER_HOST', '127.0.0.1');
+export const SERVER_PORT = num('SERVER_PORT', 8000);
+
+// ── Network endpoints ───────────────────────────────────────────────────────
+export const CLOB_HOST     = 'https://clob.polymarket.com';
+export const GAMMA_HOST    = 'https://gamma-api.polymarket.com';
+export const DATA_HOST     = 'https://data-api.polymarket.com';
+export const POLY_WS_URL   = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
+export const POLY_LIVE_WS  = 'wss://ws-live-data.polymarket.com';
+export const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/btcusdt@trade';
+export const CHAIN_ID      = 137;
+export const OUTCOME_TOKEN_DECIMALS = 6;
+
+// ── Strategy v4 (paper) ─────────────────────────────────────────────────────
+export const STRAT_ENABLED          = bool1('STRAT_ENABLED', '0');
+export const STRAT_SIZE_USD         = num('STRAT_SIZE_USD', 5.0);
+export const STRAT_INITIAL_BALANCE  = num('STRAT_INITIAL_BALANCE', 50.0);
+export const STRAT_LATENCY_MS       = num('STRAT_LATENCY_MS', 200);
+
+export type StratCfg = {
+  avgGap: number;
+  targetGapA: number;
+  targetGapB: number;
+  bSustainSeconds: number;
+  takeProfit: number;
+  maxEntryPrice: number;
+  minTimeToClose: number;
+  deadZone: number;
+  flushWindowS: number;
+};
+
+export const STRAT_CFG: StratCfg = {
+  avgGap:           num('STRAT_AVG_GAP',             5.0),
+  targetGapA:       num('STRAT_TARGET_GAP_A',        10.0),
+  targetGapB:       num('STRAT_TARGET_GAP_B',        50.0),
+  bSustainSeconds:  num('STRAT_B_SUSTAIN_S',         10.0),
+  takeProfit:       num('STRAT_TAKE_PROFIT',         0.08),
+  maxEntryPrice:    num('STRAT_MAX_ENTRY_PRICE',     0.90),
+  minTimeToClose:   num('STRAT_MIN_TIME_TO_CLOSE_S', 30.0),
+  deadZone:         num('STRAT_DEAD_ZONE',           10.0),
+  flushWindowS:     num('STRAT_FLUSH_WINDOW_S',      10.0),
+};
