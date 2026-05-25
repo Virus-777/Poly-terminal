@@ -44,6 +44,15 @@ class OpenOrder:
     created_at:    str = ""
 
 
+@dataclass
+class PaperPosition:
+    side:        str      # "up" | "down"
+    entry_price: float    # share price we "filled" at
+    size_shares: float    # STRAT_SIZE_USD / entry_price
+    entry_ts:    float
+    trigger:     str      # "strat_a" | "strat_b"
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _window_ts() -> int:
     return int(time.time() // 300) * 300
