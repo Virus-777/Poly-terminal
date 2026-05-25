@@ -298,3 +298,43 @@ def test_strat_b_down_does_not_fire_at_9s():
     )
     out = compute_actions(s, StratCfg(), now=999_911.0)
     assert BuyDown(trigger="strat_b") not in out
+
+
+def test_take_profit_up_fires_when_bid_reaches_entry_plus_8c():
+    s = _state_for_window(
+        btc=107_450, target=107_400,
+        up_bids={0.53: 100.0, 0.52: 50.0},  # best bid 0.53
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_950.0)
+    assert SellUp(reason="take_profit") in out
+
+
+def test_take_profit_up_does_not_fire_below_threshold():
+    s = _state_for_window(
+        btc=107_450, target=107_400,
+        up_bids={0.52: 100.0},              # 0.52 < 0.45 + 0.08
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_950.0)
+    assert SellUp(reason="take_profit") not in out
+
+
+def test_take_profit_up_ignores_dead_zone():
+    s = _state_for_window(
+        btc=107_405, target=107_400,        # in dead zone
+        up_bids={0.53: 100.0},
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_950.0)
+    assert SellUp(reason="take_profit") in out
+
+
+def test_take_profit_down_fires_when_bid_reaches_entry_plus_8c():
+    s = _state_for_window(
+        btc=107_350, target=107_400,
+        down_bids={0.53: 100.0},
+        paper_down=PaperPosition("down", 0.45, 11.1, 999_900.0, "strat_a"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_950.0)
+    assert SellDown(reason="take_profit") in out

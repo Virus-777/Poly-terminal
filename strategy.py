@@ -131,4 +131,16 @@ def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
             actions.append(BuyDown(trigger="strat_b"))
             down_pending = True
 
+    # ── Exit: take profit (UP) ──────────────────────────────────────────────
+    if state.paper_up is not None and state.up_bids:
+        best_bid = max(state.up_bids.keys())
+        if best_bid >= state.paper_up.entry_price + cfg.take_profit:
+            actions.append(SellUp(reason="take_profit"))
+
+    # ── Exit: take profit (DOWN) ────────────────────────────────────────────
+    if state.paper_down is not None and state.down_bids:
+        best_bid = max(state.down_bids.keys())
+        if best_bid >= state.paper_down.entry_price + cfg.take_profit:
+            actions.append(SellDown(reason="take_profit"))
+
     return actions
