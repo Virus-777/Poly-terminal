@@ -18,3 +18,14 @@ def test_engine_state_defaults():
     assert list(s.spot_history) == []
     assert s.positions == []
     assert s.open_orders == []
+
+    # Strategy v4 state
+    from collections import deque
+    assert isinstance(s.last_10_prices, deque)
+    assert s.last_10_prices.maxlen == 10
+    assert list(s.last_10_prices) == []
+    assert s.paper_up is None
+    assert s.paper_down is None
+    assert s.btc_above_band_since == 0.0
+    assert s.btc_below_band_since == 0.0
+    assert s.paper_realized_pnl == 0.0

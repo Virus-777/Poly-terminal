@@ -34,7 +34,7 @@ from config import (
     SIG_TYPE,
     WALLET_ADDR,
 )
-from models import BtcMarket, OpenOrder, Position, _btc_slug, _fmt_usd
+from models import BtcMarket, OpenOrder, PaperPosition, Position, _btc_slug, _fmt_usd
 
 
 @dataclass
@@ -64,6 +64,15 @@ class EngineState:
     # ── Polymarket positions / open orders ──────────────────────────────────
     positions:    list[Position] = field(default_factory=list)
     open_orders:  list[OpenOrder] = field(default_factory=list)
+    # ── Strategy v4 (paper) ─────────────────────────────────────────────────
+    last_10_prices:        deque[float] = field(
+        default_factory=lambda: deque(maxlen=10)
+    )
+    paper_up:              Optional[PaperPosition] = None
+    paper_down:            Optional[PaperPosition] = None
+    btc_above_band_since:  float = 0.0
+    btc_below_band_since:  float = 0.0
+    paper_realized_pnl:    float = 0.0
 
 
 # ── Log helpers ───────────────────────────────────────────────────────────────
