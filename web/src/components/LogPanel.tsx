@@ -15,6 +15,7 @@ const SOURCE_COLOR: Record<string, string> = {
   market: 'text-green-400',
   chainlink: 'text-purple-400',
   preflight: 'text-orange',
+  strategy: 'text-yellow-300',
   engine: 'text-text-dim',
 };
 

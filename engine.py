@@ -935,6 +935,18 @@ class BotEngine:
         # spot_history is a deque internally for O(1) trim; coerce to list so
         # JSON serialization works.
         state["spot_history"] = list(self.state.spot_history)
+        # Strategy v4 state is engine-private; don't pollute the wire
+        # surface (FE doesn't read it). Re-emit it later if you ever add
+        # a paper-positions UI panel.
+        for k in (
+            "last_10_prices",
+            "paper_up",
+            "paper_down",
+            "btc_above_band_since",
+            "btc_below_band_since",
+            "paper_realized_pnl",
+        ):
+            state.pop(k, None)
         return {
             "type": "snapshot",
             "ts":   time.time(),
