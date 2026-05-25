@@ -32,6 +32,7 @@ from config import (
     POLY_WS_URL,
     PRIVATE_KEY,
     SIG_TYPE,
+    STRAT_CFG,
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, PaperPosition, Position, _btc_slug, _fmt_usd
@@ -101,6 +102,7 @@ class BotEngine:
         self._stopped: bool = False
         self._ob_dirty: bool = False
         self._ob_flusher_task: Optional[asyncio.Task] = None
+        self._tick_event = asyncio.Event()
         self._clob = None  # Optional[ClobClient]
 
     # ── Worker: Binance BTC/USDT @trade WebSocket ────────────────────────────
@@ -166,6 +168,22 @@ class BotEngine:
                 and self.state.target_ts > 0
                 and now >= self.state.target_ts):
             self._capture_target_from_history()
+
+        # ── Strategy v4 state maintenance ───────────────────────────────────────
+        self.state.last_10_prices.append(price)
+        if self.state.market is not None and self.state.target_price > 0:
+            tp = self.state.target_price
+            if price >= tp + STRAT_CFG.target_gap_b:
+                if self.state.btc_above_band_since == 0.0:
+                    self.state.btc_above_band_since = now
+            else:
+                self.state.btc_above_band_since = 0.0
+            if price <= tp - STRAT_CFG.target_gap_b:
+                if self.state.btc_below_band_since == 0.0:
+                    self.state.btc_below_band_since = now
+            else:
+                self.state.btc_below_band_since = 0.0
+        self._tick_event.set()
 
         self.broadcast({
             "type": "btc_tick",
