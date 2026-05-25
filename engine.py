@@ -369,6 +369,14 @@ class BotEngine:
             await asyncio.sleep(30)
 
     async def _on_market_rotation(self, market) -> None:
+        # Strategy v4: any paper position still held at rotation time gets
+        # flushed at the current best bid as the held-to-resolution simulation.
+        # Must happen BEFORE we clear the old books below.
+        if self.state.paper_up is not None:
+            self._apply_paper_action(SellUp(reason="resolution"))
+        if self.state.paper_down is not None:
+            self._apply_paper_action(SellDown(reason="resolution"))
+
         async with self._lock:
             self.state.up_bids.clear()
             self.state.up_asks.clear()
@@ -379,6 +387,9 @@ class BotEngine:
             # spot_history is intentionally NOT cleared so the chart line
             # carries continuously across the 5-minute market boundary,
             # and so we can look up the Binance tick at window open below.
+        # Also reset the Strategy B band timers for the new window.
+        self.state.btc_above_band_since = 0.0
+        self.state.btc_below_band_since = 0.0
         # Capture target_price as the Binance tick closest to window open.
         # If spot_history doesn't yet reach that far (cold start), the next
         # _on_spot_tick at-or-past target_ts will lock it in.

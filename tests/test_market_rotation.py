@@ -1,7 +1,7 @@
 import pytest
 
 from engine import BotEngine
-from models import BtcMarket
+from models import BtcMarket, PaperPosition
 
 
 def _make_market() -> BtcMarket:
@@ -112,3 +112,38 @@ async def test_tick_before_boundary_does_not_capture_target():
         _time.time = real_time  # type: ignore[assignment]
 
     assert eng.state.target_price == 0.0
+
+
+@pytest.mark.asyncio
+async def test_rotation_flushes_held_paper_up_at_best_bid():
+    eng = BotEngine()
+    eng.state.paper_up = PaperPosition("up", 0.50, 10.0, 1.0, "strat_a")
+    eng.state.up_bids = {0.95: 100.0, 0.94: 50.0}   # winner pegged near $1
+
+    await eng._on_market_rotation(_make_market())
+
+    assert eng.state.paper_up is None
+    # PnL = (0.95 - 0.50) * 10 = 4.50
+    assert eng.state.paper_realized_pnl == pytest.approx(4.50)
+
+
+@pytest.mark.asyncio
+async def test_rotation_flushes_held_paper_down_at_best_bid():
+    eng = BotEngine()
+    eng.state.paper_down = PaperPosition("down", 0.50, 10.0, 1.0, "strat_a")
+    eng.state.down_bids = {0.02: 100.0}             # loser pegged near $0
+
+    await eng._on_market_rotation(_make_market())
+
+    assert eng.state.paper_down is None
+    # PnL = (0.02 - 0.50) * 10 = -4.80
+    assert eng.state.paper_realized_pnl == pytest.approx(-4.80)
+
+
+@pytest.mark.asyncio
+async def test_rotation_with_no_held_positions_is_noop():
+    eng = BotEngine()
+    await eng._on_market_rotation(_make_market())
+    assert eng.state.paper_up is None
+    assert eng.state.paper_down is None
+    assert eng.state.paper_realized_pnl == 0.0
