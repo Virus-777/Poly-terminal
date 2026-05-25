@@ -195,3 +195,85 @@ def test_strat_a_down_blocked_by_existing_position():
         paper_down=PaperPosition("down", 0.45, 11.1, 999_999.0, "strat_a"),
     )
     assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_b_up_fires_after_10s_continuous_above_band():
+    s = _state_for_window(
+        btc=107_460,                        # above target+50
+        target=107_400,
+        up_asks={0.70: 100.0},
+        btc_above_band_since=999_900.0,
+    )
+    # now=999_911 → 11s since first crossing (>= 10)
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    # Strat A also might fire here if last_10 is empty — but warmup gate blocks it.
+    assert BuyUp(trigger="strat_b") in out
+
+
+def test_strat_b_up_does_not_fire_at_9s():
+    s = _state_for_window(
+        btc=107_460, target=107_400,
+        up_asks={0.70: 100.0},
+        btc_above_band_since=999_902.0,
+    )
+    # now=999_911 → 9s since first crossing (< 10)
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyUp(trigger="strat_b") not in out
+
+
+def test_strat_b_up_does_not_fire_if_band_since_is_zero():
+    s = _state_for_window(
+        btc=107_460, target=107_400,
+        up_asks={0.70: 100.0},
+        btc_above_band_since=0.0,           # never crossed (or reset)
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyUp(trigger="strat_b") not in out
+
+
+def test_strat_b_up_blocked_by_existing_position():
+    s = _state_for_window(
+        btc=107_460, target=107_400,
+        up_asks={0.70: 100.0},
+        btc_above_band_since=999_900.0,
+        paper_up=PaperPosition("up", 0.50, 10.0, 999_900.0, "strat_b"),
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyUp(trigger="strat_b") not in out
+
+
+def test_strat_b_up_blocked_by_max_entry_price():
+    s = _state_for_window(
+        btc=107_460, target=107_400,
+        up_asks={0.95: 100.0},              # > 0.90
+        btc_above_band_since=999_900.0,
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    assert BuyUp(trigger="strat_b") not in out
+
+
+def test_strat_b_up_blocked_by_min_time_to_close():
+    s = _state_for_window(
+        btc=107_460, target=107_400,
+        up_asks={0.70: 100.0},
+        btc_above_band_since=999_870.0,
+        end_ts=999_900.0,
+    )
+    # t_remaining = 11s (< 30s)
+    out = compute_actions(s, StratCfg(), now=999_889.0)
+    assert BuyUp(trigger="strat_b") not in out
+
+
+def test_only_one_buy_up_when_both_strategies_would_fire():
+    """During a strong sustained breakout both A and B can match.
+    The spec mandates A wins (first evaluated)."""
+    s = _state_for_window(
+        btc=107_460,                        # also > avg+5
+        target=107_400,                     # also avg > target+10 below
+        last_10=[107_450] * 10,             # avg = 107_450
+        up_asks={0.70: 100.0},
+        btc_above_band_since=999_900.0,
+    )
+    out = compute_actions(s, StratCfg(), now=999_911.0)
+    up_buys = [a for a in out if isinstance(a, BuyUp)]
+    assert up_buys == [BuyUp(trigger="strat_a")]
