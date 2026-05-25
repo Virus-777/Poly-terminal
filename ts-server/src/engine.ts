@@ -282,9 +282,162 @@ export class BotEngine {
     });
   }
   markOrderBookDirty(): void { /* Task 14 */ }
-  broadcastStrategyState(): void { /* Task 13 */ }
-  applyPaperAction(_a: Action): void { /* Task 13 */ }
-  doPaperFill(_a: Action): void { /* Task 13 */ }
+
+  broadcastStrategyState(): void {
+    this.broadcast({
+      type: 'strategy',
+      ts: Date.now() / 1000,
+      data: {
+        enabled: STRAT_ENABLED,
+        size_usd: STRAT_SIZE_USD,
+        latency_ms: STRAT_LATENCY_MS,
+        balance: this.state.paperBalance,
+        realized_pnl: this.state.paperRealizedPnl,
+        has_paper_up:   this.state.paperUp   !== null,
+        has_paper_down: this.state.paperDown !== null,
+      },
+    });
+  }
+
+  applyPaperAction(a: Action): void {
+    const side: 'up' | 'down' =
+      (a.kind === 'BuyUp' || a.kind === 'SellUp') ? 'up' : 'down';
+    if (this.inFlight.has(side)) return;
+    if (a.kind === 'BuyUp' || a.kind === 'BuyDown') {
+      if (this.state.paperBalance < STRAT_SIZE_USD) {
+        const tag = a.trigger;
+        this.log('strategy',
+          `Paper ${a.kind} skipped: balance $${this.state.paperBalance.toFixed(2)} < ` +
+          `entry $${STRAT_SIZE_USD.toFixed(2)} [${tag}]`,
+          'warn');
+        return;
+      }
+    }
+    this.logSignal(a);
+    this.inFlight.set(side, a);
+    setTimeout(() => {
+      try {
+        if (this.stopped) return;
+        this.doPaperFill(a);
+      } finally {
+        this.inFlight.delete(side);
+      }
+    }, STRAT_LATENCY_MS);
+  }
+
+  private logSignal(a: Action): void {
+    if (a.kind === 'BuyUp')         this.log('strategy', `Signal: BUY UP [${a.trigger}]`);
+    else if (a.kind === 'BuyDown')  this.log('strategy', `Signal: BUY DOWN [${a.trigger}]`);
+    else if (a.kind === 'SellUp')   this.log('strategy', `Signal: SELL UP [${a.reason}]`);
+    else if (a.kind === 'SellDown') this.log('strategy', `Signal: SELL DOWN [${a.reason}]`);
+  }
+
+  doPaperFill(a: Action): void {
+    const now = Date.now() / 1000;
+    const minKey = (m: Map<number, number>) => {
+      let r = Infinity; for (const k of m.keys()) if (k < r) r = k; return r;
+    };
+    const maxKey = (m: Map<number, number>) => {
+      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
+    };
+
+    if (a.kind === 'BuyUp') {
+      if (this.state.upAsks.size === 0) {
+        this.log('strategy',
+          `Paper BUY UP rejected: no UP asks (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
+          'warn');
+        return;
+      }
+      const bestAsk = minKey(this.state.upAsks);
+      const sizeShares = STRAT_SIZE_USD / bestAsk;
+      this.state.paperUp = {
+        side: 'up', entryPrice: bestAsk, sizeShares,
+        entryTs: now, trigger: a.trigger,
+      };
+      this.state.paperBalance -= STRAT_SIZE_USD;
+      this.log('strategy',
+        `Paper BUY UP @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
+        `($${STRAT_SIZE_USD.toFixed(2)}) [${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastStrategyState();
+      return;
+    }
+
+    if (a.kind === 'BuyDown') {
+      if (this.state.downAsks.size === 0) {
+        this.log('strategy',
+          `Paper BUY DOWN rejected: no DOWN asks (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
+          'warn');
+        return;
+      }
+      const bestAsk = minKey(this.state.downAsks);
+      const sizeShares = STRAT_SIZE_USD / bestAsk;
+      this.state.paperDown = {
+        side: 'down', entryPrice: bestAsk, sizeShares,
+        entryTs: now, trigger: a.trigger,
+      };
+      this.state.paperBalance -= STRAT_SIZE_USD;
+      this.log('strategy',
+        `Paper BUY DOWN @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
+        `($${STRAT_SIZE_USD.toFixed(2)}) [${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastStrategyState();
+      return;
+    }
+
+    if (a.kind === 'SellUp') {
+      const pos = this.state.paperUp;
+      if (pos === null || this.state.upBids.size === 0) {
+        if (pos !== null) {
+          this.log('strategy',
+            `Paper SELL UP rejected: no UP bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+            'warn');
+        }
+        return;
+      }
+      const bestBid = maxKey(this.state.upBids);
+      const proceeds = bestBid * pos.sizeShares;
+      const pnl = proceeds - STRAT_SIZE_USD;
+      this.state.paperBalance += proceeds;
+      this.state.paperRealizedPnl += pnl;
+      this.state.paperUp = null;
+      const sign = pnl >= 0 ? '+' : '';
+      const cum = this.state.paperRealizedPnl;
+      const cumSign = cum >= 0 ? '+' : '';
+      this.log('strategy',
+        `Paper SELL UP @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
+        `[${a.reason}] PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
+        `bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastStrategyState();
+      return;
+    }
+
+    if (a.kind === 'SellDown') {
+      const pos = this.state.paperDown;
+      if (pos === null || this.state.downBids.size === 0) {
+        if (pos !== null) {
+          this.log('strategy',
+            `Paper SELL DOWN rejected: no DOWN bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+            'warn');
+        }
+        return;
+      }
+      const bestBid = maxKey(this.state.downBids);
+      const proceeds = bestBid * pos.sizeShares;
+      const pnl = proceeds - STRAT_SIZE_USD;
+      this.state.paperBalance += proceeds;
+      this.state.paperRealizedPnl += pnl;
+      this.state.paperDown = null;
+      const sign = pnl >= 0 ? '+' : '';
+      const cum = this.state.paperRealizedPnl;
+      const cumSign = cum >= 0 ? '+' : '';
+      this.log('strategy',
+        `Paper SELL DOWN @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
+        `[${a.reason}] PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
+        `bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastStrategyState();
+      return;
+    }
+  }
+
   async onMarketRotation(_m: BtcMarket): Promise<void> { /* Task 15 */ }
 
   // Exposed for tests
