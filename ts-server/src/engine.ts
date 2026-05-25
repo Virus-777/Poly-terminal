@@ -281,7 +281,43 @@ export class BotEngine {
       data: { price: bestP },
     });
   }
-  markOrderBookDirty(): void { /* Task 14 */ }
+  markOrderBookDirty(): void {
+    this.obDirty = true;
+    if (this.obTimer === null) {
+      this.obTimer = setTimeout(() => this.flushOrderBook(), 100);
+    }
+  }
+
+  private flushOrderBook(): void {
+    this.obTimer = null;
+    if (!this.obDirty) return;
+    this.obDirty = false;
+    const s = this.state;
+    const minKey = (m: Map<number, number>) => {
+      let r = 0, found = false;
+      for (const k of m.keys()) { if (!found || k < r) { r = k; found = true; } }
+      return found ? r : 0;
+    };
+    const maxKey = (m: Map<number, number>) => {
+      let r = 0, found = false;
+      for (const k of m.keys()) { if (!found || k > r) { r = k; found = true; } }
+      return found ? r : 0;
+    };
+    this.broadcast({
+      type: 'orderbook',
+      ts: Date.now() / 1000,
+      data: {
+        up_bids:   mapToEntries(s.upBids),
+        up_asks:   mapToEntries(s.upAsks),
+        down_bids: mapToEntries(s.downBids),
+        down_asks: mapToEntries(s.downAsks),
+        up_buy:    minKey(s.upAsks),
+        up_sell:   maxKey(s.upBids),
+        down_buy:  minKey(s.downAsks),
+        down_sell: maxKey(s.downBids),
+      },
+    });
+  }
 
   broadcastStrategyState(): void {
     this.broadcast({
