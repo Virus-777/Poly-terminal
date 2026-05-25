@@ -1,0 +1,31 @@
+{
+  "name": "btc-5m-ts-server",
+  "version": "0.1.0",
+  "description": "TypeScript port of the BTC 5M monitor backend",
+  "private": true,
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fastify/static": "^7.0.0",
+    "@fastify/websocket": "^10.0.0",
+    "@polymarket/clob-client-v2": "^1.0.6",
+    "@ethersproject/wallet": "^5.8.0",
+    "dotenv": "^16.4.5",
+    "fastify": "^4.28.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "@types/ws": "^8.5.10",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}
