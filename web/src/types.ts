@@ -53,6 +53,19 @@ export interface WireEngineState {
   portfolio_val:       number;
   positions:           WirePosition[];
   open_orders:         WireOpenOrder[];
+  // Strategy v4 (paper) state. Present when STRAT_ENABLED on the server.
+  paper_balance?:       number;
+  paper_realized_pnl?:  number;
+}
+
+export interface WireStrategy {
+  enabled:        boolean;
+  size_usd:       number;
+  latency_ms:     number;
+  balance:        number;
+  realized_pnl:   number;
+  has_paper_up:   boolean;
+  has_paper_down: boolean;
 }
 
 export interface WireLogEntry {
@@ -89,4 +102,5 @@ export type WireEvent =
   | { type: 'positions';   ts: number; data: { positions: WirePosition[] } }
   | { type: 'orders';      ts: number; data: { orders: WireOpenOrder[] } }
   | { type: 'log';         ts: number; data: WireLogEntry }
+  | { type: 'strategy';    ts: number; data: WireStrategy }
   | { type: 'shutdown';    ts: number; data: Record<string, never> };

@@ -61,6 +61,16 @@ export interface LogEntry {
   msg:    string;
 }
 
+export interface Strategy {
+  enabled:       boolean;
+  sizeUsd:       number;
+  latencyMs:     number;
+  balance:       number;
+  realizedPnl:   number;
+  hasPaperUp:    boolean;
+  hasPaperDown:  boolean;
+}
+
 interface State {
   btc:           { price: number; prev: number };
   target:        number;
@@ -73,11 +83,18 @@ interface State {
   positions:     Position[];
   orders:        OpenOrder[];
   logs:          LogEntry[];
+  strategy:      Strategy;
   serverTimeOffsetMs: number;
   reset:        () => void;
   connect:      () => void;
   disconnect:   () => void;
 }
+
+const emptyStrategy: Strategy = {
+  enabled: false, sizeUsd: 0, latencyMs: 0,
+  balance: 0, realizedPnl: 0,
+  hasPaperUp: false, hasPaperDown: false,
+};
 
 const emptyOrderbook: Orderbook = {
   upBids: [], upAsks: [], downBids: [], downAsks: [],
@@ -170,6 +187,14 @@ function applyState(state: WireEngineState): Partial<State> {
     portfolioVal:     state.portfolio_val,
     positions:        state.positions.map(positionFromWire),
     orders:           state.open_orders.map(orderFromWire),
+    // Paper-strategy balance/PnL hitch a ride on the snapshot. The dedicated
+    // `strategy` event (with the full enabled/sizeUsd/latency picture)
+    // arrives moments later and updates the rest of the slice.
+    strategy: {
+      ...emptyStrategy,
+      balance:     state.paper_balance     ?? 0,
+      realizedPnl: state.paper_realized_pnl ?? 0,
+    },
   };
 }
 
@@ -186,6 +211,7 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     positions:     [],
     orders:        [],
     logs:          [],
+    strategy:      { ...emptyStrategy },
     serverTimeOffsetMs: 0,
   };
 }
@@ -313,6 +339,20 @@ export function applyEvent(ev: WireEvent): void {
       const next = [...cur.logs, ev.data];
       while (next.length > LOG_CAP) next.shift();
       set({ logs: next });
+      return;
+    }
+    case 'strategy': {
+      set({
+        strategy: {
+          enabled:      ev.data.enabled,
+          sizeUsd:      ev.data.size_usd,
+          latencyMs:    ev.data.latency_ms,
+          balance:      ev.data.balance,
+          realizedPnl:  ev.data.realized_pnl,
+          hasPaperUp:   ev.data.has_paper_up,
+          hasPaperDown: ev.data.has_paper_down,
+        },
+      });
       return;
     }
     case 'shutdown': {
