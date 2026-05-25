@@ -46,3 +46,20 @@ class StratCfg:
     min_time_to_close: float = 30.0
     dead_zone:         float = 10.0
     flush_window_s:    float = 10.0
+
+
+def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
+    """Evaluate strategy rules against current state. Pure function.
+
+    Args:
+        state: EngineState — read only. Never mutated.
+        cfg:   StratCfg — frozen tuning constants.
+        now:   current epoch seconds. Injected for testability.
+
+    Returns:
+        Zero or more actions in the order they were evaluated.
+        Engine dispatches each through _apply_paper_action.
+    """
+    if state.market is None:
+        return []
+    return []
