@@ -2,6 +2,8 @@
 
 Real-time Polymarket BTC 5-minute up/down monitor. A single-process Python service that streams price feeds, market windows, and order books, exposes a typed WebSocket event stream, and serves a React web UI. Read-only: there is no trading.
 
+> **TypeScript backend available.** A wire-compatible Node port lives in [`ts-server/`](./ts-server/) and can run instead of `python server.py` against the same frontend and `.env`. See [`ts-server/README.md`](./ts-server/README.md). The Python implementation in this repo root is the reference.
+
 ## Production setup
 
 ```bash
