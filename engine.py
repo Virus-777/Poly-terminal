@@ -33,9 +33,12 @@ from config import (
     PRIVATE_KEY,
     SIG_TYPE,
     STRAT_CFG,
+    STRAT_ENABLED,
+    STRAT_SIZE_USD,
     WALLET_ADDR,
 )
 from models import BtcMarket, OpenOrder, PaperPosition, Position, _btc_slug, _fmt_usd
+from strategy import Action, BuyDown, BuyUp, SellDown, SellUp, compute_actions
 
 
 @dataclass
@@ -224,6 +227,89 @@ class BotEngine:
             "ts":   time.time(),
             "data": {"price": best_p},
         })
+
+    def _apply_paper_action(self, a: Action) -> None:
+        """Simulate fills for a strategy action against the live order book.
+
+        Buys hit the best ask; sells hit the best bid. If the relevant side
+        of the book is empty, the action is silently skipped — the next tick
+        will re-evaluate. Logs every fill under the 'strategy' source.
+        """
+        now = time.time()
+
+        if isinstance(a, BuyUp):
+            if not self.state.up_asks:
+                return
+            best_ask = min(self.state.up_asks.keys())
+            size_shares = STRAT_SIZE_USD / best_ask
+            self.state.paper_up = PaperPosition(
+                side="up",
+                entry_price=best_ask,
+                size_shares=size_shares,
+                entry_ts=now,
+                trigger=a.trigger,
+            )
+            self.log(
+                "strategy",
+                f"Paper BUY UP @ {best_ask:.4f} size {size_shares:.2f}sh "
+                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}]",
+            )
+            return
+
+        if isinstance(a, BuyDown):
+            if not self.state.down_asks:
+                return
+            best_ask = min(self.state.down_asks.keys())
+            size_shares = STRAT_SIZE_USD / best_ask
+            self.state.paper_down = PaperPosition(
+                side="down",
+                entry_price=best_ask,
+                size_shares=size_shares,
+                entry_ts=now,
+                trigger=a.trigger,
+            )
+            self.log(
+                "strategy",
+                f"Paper BUY DOWN @ {best_ask:.4f} size {size_shares:.2f}sh "
+                f"(${STRAT_SIZE_USD:.2f}) [{a.trigger}]",
+            )
+            return
+
+        if isinstance(a, SellUp):
+            pos = self.state.paper_up
+            if pos is None or not self.state.up_bids:
+                return
+            best_bid = max(self.state.up_bids.keys())
+            pnl = (best_bid - pos.entry_price) * pos.size_shares
+            self.state.paper_realized_pnl += pnl
+            self.state.paper_up = None
+            sign = "+" if pnl >= 0 else ""
+            cum = self.state.paper_realized_pnl
+            cum_sign = "+" if cum >= 0 else ""
+            self.log(
+                "strategy",
+                f"Paper SELL UP @ {best_bid:.4f} size {pos.size_shares:.2f}sh "
+                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f}",
+            )
+            return
+
+        if isinstance(a, SellDown):
+            pos = self.state.paper_down
+            if pos is None or not self.state.down_bids:
+                return
+            best_bid = max(self.state.down_bids.keys())
+            pnl = (best_bid - pos.entry_price) * pos.size_shares
+            self.state.paper_realized_pnl += pnl
+            self.state.paper_down = None
+            sign = "+" if pnl >= 0 else ""
+            cum = self.state.paper_realized_pnl
+            cum_sign = "+" if cum >= 0 else ""
+            self.log(
+                "strategy",
+                f"Paper SELL DOWN @ {best_bid:.4f} size {pos.size_shares:.2f}sh "
+                f"[{a.reason}] PnL {sign}${pnl:.2f} cum {cum_sign}${cum:.2f}",
+            )
+            return
 
     # ── Worker: Market rotation every 30s ────────────────────────────────────
     async def _worker_market_loop(self) -> None:
