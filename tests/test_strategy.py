@@ -85,3 +85,73 @@ def test_compute_actions_no_market_returns_no_actions():
     s.market = None
     out = compute_actions(s, StratCfg(), now=1_000_000.0 - 100)
     assert out == []
+
+
+def test_strat_a_up_fires_under_canonical_conditions():
+    s = _state_for_window(
+        btc=107_500,                        # 7 above avg (102), 10+ above target+10
+        target=107_400,                     # avg-target gap = 92 (way > 10)
+        last_10=[107_493] * 10,             # avg = 107_493 (5+ below btc)
+        up_asks={0.50: 100.0},              # under 0.90
+        end_ts=1_000_000.0,
+    )
+    # time_to_close = 200s (> 30), abs(btc-target)=100 (>= 10)
+    out = compute_actions(s, StratCfg(), now=1_000_000.0 - 200)
+    assert out == [BuyUp(trigger="strat_a")]
+
+
+def test_strat_a_up_blocked_by_warmup():
+    s = _state_for_window(
+        btc=107_500, target=107_400,
+        last_10=[107_493] * 9,              # only 9 entries, not 10
+        up_asks={0.50: 100.0},
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_up_blocked_by_dead_zone():
+    s = _state_for_window(
+        btc=107_405, target=107_400,        # gap = 5, < 10 = dead zone
+        last_10=[107_400] * 10,
+        up_asks={0.50: 100.0},
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_up_blocked_by_max_entry_price():
+    s = _state_for_window(
+        btc=107_500, target=107_400,
+        last_10=[107_493] * 10,
+        up_asks={0.95: 100.0},              # > 0.90
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_up_blocked_by_min_time_to_close():
+    s = _state_for_window(
+        btc=107_500, target=107_400,
+        last_10=[107_493] * 10,
+        up_asks={0.50: 100.0},
+    )
+    # t_remaining = 20s < 30s
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 20) == []
+
+
+def test_strat_a_up_blocked_by_existing_position():
+    from models import PaperPosition
+    s = _state_for_window(
+        btc=107_500, target=107_400,
+        last_10=[107_493] * 10,
+        up_asks={0.50: 100.0},
+        paper_up=PaperPosition("up", 0.45, 11.1, 999_999.0, "strat_a"),
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []
+
+
+def test_strat_a_up_blocked_when_no_ask_liquidity():
+    s = _state_for_window(
+        btc=107_500, target=107_400,
+        last_10=[107_493] * 10,
+        up_asks={},                          # empty book
+    )
+    assert compute_actions(s, StratCfg(), now=1_000_000.0 - 200) == []

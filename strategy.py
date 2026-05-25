@@ -62,4 +62,34 @@ def compute_actions(state, cfg: StratCfg, now: float) -> list[Action]:
     """
     if state.market is None:
         return []
-    return []
+
+    actions: list[Action] = []
+    t_remaining = state.market.end_ts - now
+    btc = state.btc_price
+    target = state.target_price
+    in_dead_zone = abs(btc - target) < cfg.dead_zone
+
+    # Running per-side mutex: once any entry is queued for a side in this
+    # tick (or a position is already held), no further entry for that side
+    # may fire. Implements the spec's "dispatch first evaluated, skip the
+    # second" precedence for Strategy A vs B on the same side.
+    up_pending = state.paper_up is not None
+    down_pending = state.paper_down is not None
+
+    # Shared entry-side gates (apply to both A and B entries).
+    common_gates = (not in_dead_zone) and (t_remaining > cfg.min_time_to_close)
+
+    # ── Strategy A (UP) ────────────────────────────────────────────────────
+    if (not up_pending
+            and common_gates
+            and len(state.last_10_prices) == 10
+            and state.up_asks):
+        avg = sum(state.last_10_prices) / 10
+        best_ask = min(state.up_asks.keys())
+        if (btc > avg + cfg.avg_gap
+                and avg > target + cfg.target_gap_a
+                and best_ask <= cfg.max_entry_price):
+            actions.append(BuyUp(trigger="strat_a"))
+            up_pending = True
+
+    return actions
