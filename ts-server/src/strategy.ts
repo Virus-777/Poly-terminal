@@ -55,12 +55,15 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
     && tRemaining > cfg.minTimeToClose
     && target > 0.0;
 
+  const avg10 = state.last10Prices.length === 10
+    ? state.last10Prices.reduce((s, x) => s + x, 0) / 10
+    : 0;
+
   // Strategy A (UP)
   if (!upPending && commonGates && state.last10Prices.length === 10 && state.upAsks.size > 0) {
-    const avg = state.last10Prices.reduce((s, x) => s + x, 0) / state.last10Prices.length;
     const bestAsk = minKey(state.upAsks);
-    if (btc > avg + cfg.avgGap
-        && avg > target + cfg.targetGapA
+    if (btc > avg10 + cfg.avgGap
+        && avg10 > target + cfg.targetGapA
         && bestAsk <= cfg.maxEntryPrice) {
       actions.push({ kind: 'BuyUp', trigger: 'strat_a' });
       upPending = true;
@@ -69,10 +72,9 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
 
   // Strategy A (DOWN)
   if (!downPending && commonGates && state.last10Prices.length === 10 && state.downAsks.size > 0) {
-    const avg = state.last10Prices.reduce((s, x) => s + x, 0) / state.last10Prices.length;
     const bestAsk = minKey(state.downAsks);
-    if (btc < avg - cfg.avgGap
-        && avg < target - cfg.targetGapA
+    if (btc < avg10 - cfg.avgGap
+        && avg10 < target - cfg.targetGapA
         && bestAsk <= cfg.maxEntryPrice) {
       actions.push({ kind: 'BuyDown', trigger: 'strat_a' });
       downPending = true;
