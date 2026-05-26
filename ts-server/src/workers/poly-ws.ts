@@ -79,6 +79,7 @@ async function runOnce(
     await new Promise<void>((res, rej) => {
       const upToken = tokens[0];
       const downToken = tokens[1];
+
       const tick = setInterval(() => {
         if (!isStillCurrent()) { clearInterval(tick); res(); }
       }, 500);

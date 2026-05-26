@@ -40,22 +40,12 @@ export type PaperPosition = {
 };
 
 // ── Computed helpers (mirror Python @property pnl / pnl_pct) ─────────────────
-export function positionPnl(p: Position): number {
-  return p.size * (p.curPrice - p.avgPrice);
-}
-
-export function positionPnlPct(p: Position): number {
-  return p.avgPrice ? ((p.curPrice / p.avgPrice) - 1) * 100 : 0;
-}
+export const positionPnl = (p: Position): number => p.size * (p.curPrice - p.avgPrice);
+export const positionPnlPct = (p: Position): number => p.avgPrice ? ((p.curPrice / p.avgPrice) - 1) * 100 : 0;
 
 // ── Slug helpers ─────────────────────────────────────────────────────────────
-export function windowTs(nowSec: number = Date.now() / 1000): number {
-  return Math.floor(nowSec / 300) * 300;
-}
-
-export function btcSlug(ts?: number): string {
-  return `btc-updown-5m-${ts ?? windowTs()}`;
-}
+export const windowTs = (nowSec: number = Date.now() / 1000): number => Math.floor(nowSec / 300) * 300;
+export const btcSlug = (ts?: number): string => `btc-updown-5m-${ts ?? windowTs()}`;
 
 // ── Formatting ───────────────────────────────────────────────────────────────
 const USD = new Intl.NumberFormat('en-US', {
@@ -65,6 +55,4 @@ const USD = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 
-export function fmtUsd(v: number): string {
-  return USD.format(v);
-}
+export const fmtUsd = (v: number): string => USD.format(v);

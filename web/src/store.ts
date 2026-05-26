@@ -69,6 +69,8 @@ export interface Strategy {
   realizedPnl:   number;
   hasPaperUp:    boolean;
   hasPaperDown:  boolean;
+  paperUpEntryPrice:   number | null;
+  paperDownEntryPrice: number | null;
 }
 
 interface State {
@@ -94,6 +96,7 @@ const emptyStrategy: Strategy = {
   enabled: false, sizeUsd: 0, latencyMs: 0,
   balance: 0, realizedPnl: 0,
   hasPaperUp: false, hasPaperDown: false,
+  paperUpEntryPrice: null, paperDownEntryPrice: null,
 };
 
 const emptyOrderbook: Orderbook = {
@@ -200,6 +203,8 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
     realizedPnl:  s.realized_pnl,
     hasPaperUp:   s.has_paper_up,
     hasPaperDown: s.has_paper_down,
+    paperUpEntryPrice:   s.paper_up_entry_price,
+    paperDownEntryPrice: s.paper_down_entry_price,
   };
 }
 
@@ -357,6 +362,8 @@ export function applyEvent(ev: WireEvent): void {
           realizedPnl:  ev.data.realized_pnl,
           hasPaperUp:   ev.data.has_paper_up,
           hasPaperDown: ev.data.has_paper_down,
+          paperUpEntryPrice:   ev.data.paper_up_entry_price,
+          paperDownEntryPrice: ev.data.paper_down_entry_price,
         },
       });
       return;

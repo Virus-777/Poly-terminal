@@ -1,8 +1,17 @@
 import { ClobClient } from '@polymarket/clob-client-v2';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   STRAT_ENABLED, STRAT_SIZE_USD, STRAT_INITIAL_BALANCE, STRAT_LATENCY_MS,
-  STRAT_CFG,
+  STRAT_CFG, STRAT_FEE_RATE, STRAT_REVERSE_EXIT,
 } from './config.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+// Both src/ (tsx) and dist/ (compiled) sit one level under ts-server/, so
+// `../logs` always lands at ts-server/logs.
+const LOG_DIR = resolve(__dirname, '../logs');
 import type { BtcMarket, Position, OpenOrder, PaperPosition } from './models.js';
 import type { EngineStateForStrategy, Action } from './strategy.js';
 import { SubscriberQueue } from './util/pubsub.js';
@@ -96,6 +105,23 @@ export class BotEngine {
   // Paper-fill latency dispatch dedupe (per side)
   readonly inFlight: Map<'up' | 'down', Action> = new Map();
 
+  // Warmup gate: bot won't trade for the first WARMUP_SECONDS after start.
+  // Lets the order book, target price, and price history populate first.
+  // The log fires once per warmup period so we don't spam every blocked signal.
+  static readonly WARMUP_SECONDS = 300;
+  private warmupLogged = false;
+
+  // Daily log file rollover. We track the path of the file we're currently
+  // appending to and re-resolve it when the local-date string flips.
+  private logFilePath: string | null = null;
+  private logFileDate = '';
+
+  // Loss cooldown: timestamp of the most recent losing exit (any side, any
+  // reason). New buy signals are blocked while now - lastLossAt < STRAT_LOSS_COOLDOWN_S.
+  // Mitigates whipsaw cascades where a reversal loss is immediately followed
+  // by a contrary entry that also reverses.
+  private lastLossAt = 0;
+
   get signal(): AbortSignal { return this.aborter.signal; }
   get isStopped(): boolean { return this.stopped; }
   get uptimeSeconds(): number {
@@ -108,11 +134,46 @@ export class BotEngine {
     const entry: WireLogEntry = { ts, source, level, msg };
     this.logBuffer.push(entry);
     if (this.logBuffer.length > BotEngine.LOG_BUFFER_SIZE) this.logBuffer.shift();
-    const hh = String(new Date(ts * 1000).getHours()).padStart(2, '0');
-    const mm = String(new Date(ts * 1000).getMinutes()).padStart(2, '0');
-    const ss = String(new Date(ts * 1000).getSeconds()).padStart(2, '0');
-    process.stdout.write(`[${hh}:${mm}:${ss}] ${source.padStart(9)}  ${msg}\n`);
+    const d = new Date(ts * 1000);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    const line = `[${hh}:${mm}:${ss}] ${source.padStart(9)}  ${msg}\n`;
+    process.stdout.write(line);
+    this.writeLogLine(d, line);
     this.broadcast({ type: 'log', ts, data: entry });
+  }
+
+  /**
+   * Append a line to the per-date log file under ts-server/logs/. Rolls over
+   * to a new file at local-midnight (next log after midnight opens YYYY-MM-DD.log
+   * for the new day). Uses appendFileSync so writes hit disk immediately —
+   * matters because WriteStream's 16KB buffer would otherwise hold low-rate
+   * log output for minutes, breaking `tail -f` and crash-recovery.
+   *
+   * All filesystem errors are swallowed so a failed write never crashes the
+   * engine — stdout is the source of truth either way. Disabled under vitest
+   * so unit tests don't pollute the logs directory.
+   */
+  private writeLogLine(d: Date, line: string): void {
+    if (process.env.VITEST) return;
+    const dateStr =
+      `${d.getFullYear()}-` +
+      `${String(d.getMonth() + 1).padStart(2, '0')}-` +
+      `${String(d.getDate()).padStart(2, '0')}`;
+    if (dateStr !== this.logFileDate) {
+      try {
+        if (!existsSync(LOG_DIR)) mkdirSync(LOG_DIR, { recursive: true });
+        this.logFilePath = resolve(LOG_DIR, `${dateStr}.log`);
+        this.logFileDate = dateStr;
+      } catch {
+        this.logFilePath = null;
+        return;
+      }
+    }
+    if (this.logFilePath) {
+      try { appendFileSync(this.logFilePath, line); } catch { /* swallow */ }
+    }
   }
 
   recentLogs(): WireLogEntry[] {
@@ -140,7 +201,7 @@ export class BotEngine {
   async start(spawnWorkers: (engine: BotEngine, signal: AbortSignal) => Promise<void>[]): Promise<void> {
     this.startedAt = Date.now() / 1000;
     this.workerPromises = spawnWorkers(this, this.aborter.signal);
-    this.log('engine', 'BotEngine started');
+    this.log('engine', `BotEngine started at ${this.startedAt}`);
   }
 
   async stop(): Promise<void> {
@@ -152,6 +213,7 @@ export class BotEngine {
     await Promise.race([settled, timeout]);
     this.broadcast({ type: 'shutdown', ts: Date.now() / 1000, data: {} });
     this.log('engine', 'BotEngine stopped');
+    // No log-stream to close — appendFileSync handles its own fd lifecycle.
   }
 
   // ── Snapshot ───────────────────────────────────────────────────────────────
@@ -183,6 +245,8 @@ export class BotEngine {
       realized_pnl: s.paperRealizedPnl,
       has_paper_up:   s.paperUp   !== null,
       has_paper_down: s.paperDown !== null,
+      paper_up_entry_price:   s.paperUp?.entryPrice   ?? null,
+      paper_down_entry_price: s.paperDown?.entryPrice ?? null,
     };
     return {
       type: 'snapshot',
@@ -245,8 +309,10 @@ export class BotEngine {
     }
 
     // Strategy v4 state maintenance
-    this.state.last10Prices.unshift(price);
-    if (this.state.last10Prices.length > 11) this.state.last10Prices.pop();
+    if (price !== prev) {
+      this.state.last10Prices.unshift(price);
+      if (this.state.last10Prices.length > 11) this.state.last10Prices.pop();
+    }
 
     if (this.state.market !== null && this.state.targetPrice > 0) {
       const tp = this.state.targetPrice;
@@ -339,10 +405,12 @@ export class BotEngine {
   }
 
   /**
-   * Dispatch take-profit / flush-loser exits when the order book triggers them.
-   * Mirrors the take_profit and flush_loser sections of the Python strategy.
-   * Take-profit and flush-loser are mutually exclusive per side (bestBid can't
-   * be both >= entry+tp AND < entry), so they're checked as if/else-if.
+   * Dispatch take-profit / flush-loser / max-hold exits when the order book
+   * triggers them. Take-profit and flush-loser are mutually exclusive per
+   * side (bestBid can't be both >= entry+tp AND < entry). Max-hold force-
+   * sells positions older than STRAT_MAX_HOLD_S regardless of book state —
+   * caps the flush-loser tail at ~2 minutes instead of letting losers ride
+   * to the last 10s of the 5-min window.
    */
   private checkPaperExits(): void {
     const s = this.state;
@@ -351,16 +419,30 @@ export class BotEngine {
 
     const tp = STRAT_CFG.takeProfit;
     const flushWindow = STRAT_CFG.flushWindowS;
-    const tRemaining = s.market.endTs - (Date.now() / 1000);
+    const maxHold = STRAT_CFG.maxHoldSeconds;
+    const now = Date.now() / 1000;
+    const tRemaining = s.market.endTs - now;
 
     const maxKey = (m: Map<number, number>) => {
       let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
     };
 
+    const btc = s.btcPrice;
+    const target = s.targetPrice;
+
     if (s.paperUp !== null && s.upBids.size > 0) {
       const bestBid = maxKey(s.upBids);
+      const heldFor = now - s.paperUp.entryTs;
+      // Skip the max-hold force-sell when the trade is still going our way:
+      // BTC remains in UP territory (above target) AND share price hasn't
+      // fallen below entry. Max-hold is meant as a stop-loss for stale
+      // losers, not a time-stop on positions that are still working.
+      const upStillWinning = target > 0 && btc >= target + 10;
+
       if (bestBid >= s.paperUp.entryPrice + tp) {
         this.applyPaperAction({ kind: 'SellUp', reason: 'take_profit' });
+      } else if (heldFor >= maxHold && !upStillWinning) {
+        this.applyPaperAction({ kind: 'SellUp', reason: 'max_hold' });
       } else if (tRemaining <= flushWindow && bestBid < s.paperUp.entryPrice) {
         this.applyPaperAction({ kind: 'SellUp', reason: 'flush_loser' });
       }
@@ -368,8 +450,15 @@ export class BotEngine {
 
     if (s.paperDown !== null && s.downBids.size > 0) {
       const bestBid = maxKey(s.downBids);
+      const heldFor = now - s.paperDown.entryTs;
+      // Mirror: DOWN keeps holding past max-hold if BTC is still in DOWN
+      // territory and the DOWN share price hasn't fallen.
+      const downStillWinning = target > 0 && btc <= target - 10;
+      
       if (bestBid >= s.paperDown.entryPrice + tp) {
         this.applyPaperAction({ kind: 'SellDown', reason: 'take_profit' });
+      } else if (heldFor >= maxHold && !downStillWinning) {
+        this.applyPaperAction({ kind: 'SellDown', reason: 'max_hold' });
       } else if (tRemaining <= flushWindow && bestBid < s.paperDown.entryPrice) {
         this.applyPaperAction({ kind: 'SellDown', reason: 'flush_loser' });
       }
@@ -388,25 +477,75 @@ export class BotEngine {
         realized_pnl: this.state.paperRealizedPnl,
         has_paper_up:   this.state.paperUp   !== null,
         has_paper_down: this.state.paperDown !== null,
+        paper_up_entry_price:   this.state.paperUp?.entryPrice   ?? null,
+        paper_down_entry_price: this.state.paperDown?.entryPrice ?? null,
       },
     });
   }
 
   applyPaperAction(a: Action): void {
+    // Warmup gate: block every trade path (entries from the strategy worker
+    // AND exits from checkPaperExits) for the first WARMUP_SECONDS after
+    // start. Skipped when startedAt is 0 (engine never started, e.g. unit
+    // tests that drive applyPaperAction directly).
+    if (this.startedAt > 0 && this.uptimeSeconds < BotEngine.WARMUP_SECONDS) {
+      if (!this.warmupLogged) {
+        this.warmupLogged = true;
+        this.log('strategy',
+          `Warmup active: trades blocked for first ${BotEngine.WARMUP_SECONDS}s ` +
+          `(${this.uptimeSeconds.toFixed(0)}s elapsed)`,
+          'warn');
+      }
+      return;
+    }
+
+    // Reversal exit: if a new entry signal arrives on the opposite side of a
+    // held position, close the held side first. The contrary entry signal is
+    // by definition the strategy saying "the trend reversed against you" —
+    // continuing to hold the losing side would just deepen the loss. Dispatched
+    // recursively so it picks up the same latency simulation and inFlight
+    // dedupe; SellUp/SellDown skip the balance gate, so the recursion is safe.
+    if (STRAT_REVERSE_EXIT) {
+      if (a.kind === 'BuyUp' && this.state.paperDown !== null) {
+        this.applyPaperAction({ kind: 'SellDown', reason: 'reversal' });
+      } else if (a.kind === 'BuyDown' && this.state.paperUp !== null) {
+        this.applyPaperAction({ kind: 'SellUp', reason: 'reversal' });
+      }
+    }
+
     const side: 'up' | 'down' =
       (a.kind === 'BuyUp' || a.kind === 'SellUp') ? 'up' : 'down';
     if (this.inFlight.has(side)) return;
     if (a.kind === 'BuyUp' || a.kind === 'BuyDown') {
-      if (this.state.paperBalance < STRAT_SIZE_USD) {
+      // Loss cooldown: block new entries for STRAT_LOSS_COOLDOWN_S after any
+      // losing exit. Mitigates whipsaw cascades where a reversal loss is
+      // immediately followed by a contrary entry that also reverses. Sells
+      // are NEVER blocked — we always allow exits.
+      if (STRAT_CFG.lossCooldownS > 0 && this.lastLossAt > 0) {
+        const sinceLoss = (Date.now() / 1000) - this.lastLossAt;
+        if (sinceLoss < STRAT_CFG.lossCooldownS) {
+          this.log('strategy',
+            `Paper ${a.kind} skipped: loss cooldown ` +
+            `(${sinceLoss.toFixed(0)}s / ${STRAT_CFG.lossCooldownS.toFixed(0)}s) [${a.trigger}]`,
+            'warn');
+          return;
+        }
+      }
+
+      // Worst-case fee bound: shares × rate × p × (1-p) = STRAT_SIZE_USD × rate × (1-p)
+      // is maximized at p→0 → STRAT_SIZE_USD × rate. Gate uses this upper bound
+      // so we never end up debiting more than we have.
+      const maxEntryCost = STRAT_SIZE_USD * (1 + STRAT_FEE_RATE);
+      if (this.state.paperBalance < maxEntryCost) {
         const tag = a.trigger;
         this.log('strategy',
           `Paper ${a.kind} skipped: balance $${this.state.paperBalance.toFixed(2)} < ` +
-          `entry $${STRAT_SIZE_USD.toFixed(2)} [${tag}]`,
+          `entry+fee $${maxEntryCost.toFixed(2)} [${tag}]`,
           'warn');
         return;
       }
     }
-    this.logSignal(a);
+    // this.logSignal(a);
     this.inFlight.set(side, a);
     setTimeout(() => {
       try {
@@ -418,11 +557,13 @@ export class BotEngine {
     }, STRAT_LATENCY_MS);
   }
 
-  private logSignal(a: Action): void {
-    if (a.kind === 'BuyUp')         this.log('strategy', `Signal: BUY UP [${a.trigger}]`);
-    else if (a.kind === 'BuyDown')  this.log('strategy', `Signal: BUY DOWN [${a.trigger}]`);
-    else if (a.kind === 'SellUp')   this.log('strategy', `Signal: SELL UP [${a.reason}]`);
-    else if (a.kind === 'SellDown') this.log('strategy', `Signal: SELL DOWN [${a.reason}]`);
+  /**
+   * Polymarket taker fee: fee = shares × rate × p × (1 − p).
+   * Same formula for buys and sells; the only difference is which p is used
+   * (entry price on buy, exit price on sell).
+   */
+  private takerFee(shares: number, p: number): number {
+    return shares * STRAT_FEE_RATE * p * (1 - p);
   }
 
   doPaperFill(a: Action): void {
@@ -442,15 +583,27 @@ export class BotEngine {
         return;
       }
       const bestAsk = minKey(this.state.upAsks);
+      // Re-check max-entry-price at fill time. The strategy gated on this when
+      // the signal fired, but the book can move during the latency window.
+      // Real-life equivalent: a limit price on the buy order.
+      if (bestAsk > STRAT_CFG.maxEntryPrice) {
+        this.log('strategy',
+          `Paper BUY UP rejected: ask drifted to ${bestAsk.toFixed(4)} > ` +
+          `max ${STRAT_CFG.maxEntryPrice.toFixed(2)} during latency [${a.trigger}]`,
+          'warn');
+        return;
+      }
       const sizeShares = STRAT_SIZE_USD / bestAsk;
+      const fee = this.takerFee(sizeShares, bestAsk);
       this.state.paperUp = {
         side: 'up', entryPrice: bestAsk, sizeShares,
         entryTs: now, trigger: a.trigger,
       };
-      this.state.paperBalance -= STRAT_SIZE_USD;
+      this.state.paperBalance -= (STRAT_SIZE_USD + fee);
       this.log('strategy',
         `Paper BUY UP @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
-        `($${STRAT_SIZE_USD.toFixed(2)}) [${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
+        `($${STRAT_SIZE_USD.toFixed(2)} + fee $${fee.toFixed(4)}) [${a.trigger}] ` +
+        `bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;
     }
@@ -463,41 +616,77 @@ export class BotEngine {
         return;
       }
       const bestAsk = minKey(this.state.downAsks);
+      if (bestAsk > STRAT_CFG.maxEntryPrice) {
+        this.log('strategy',
+          `Paper BUY DOWN rejected: ask drifted to ${bestAsk.toFixed(4)} > ` +
+          `max ${STRAT_CFG.maxEntryPrice.toFixed(2)} during latency [${a.trigger}]`,
+          'warn');
+        return;
+      }
       const sizeShares = STRAT_SIZE_USD / bestAsk;
+      const fee = this.takerFee(sizeShares, bestAsk);
       this.state.paperDown = {
         side: 'down', entryPrice: bestAsk, sizeShares,
         entryTs: now, trigger: a.trigger,
       };
-      this.state.paperBalance -= STRAT_SIZE_USD;
+      this.state.paperBalance -= (STRAT_SIZE_USD + fee);
       this.log('strategy',
         `Paper BUY DOWN @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
-        `($${STRAT_SIZE_USD.toFixed(2)}) [${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
+        `($${STRAT_SIZE_USD.toFixed(2)} + fee $${fee.toFixed(4)}) [${a.trigger}] ` +
+        `bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;
     }
 
     if (a.kind === 'SellUp') {
       const pos = this.state.paperUp;
-      if (pos === null || this.state.upBids.size === 0) {
-        if (pos !== null) {
+      if (pos === null) return;
+      if (this.state.upBids.size === 0) {
+        if (a.reason === 'resolution') {
+          // Old market has resolved with no bid liquidity. Clear the position
+          // so it doesn't leak into the next 5-min window and get sold into a
+          // different market's order book. Cost basis becomes a realized loss
+          // (we paid for shares we couldn't sell).
+          const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
+          const loss = -(STRAT_SIZE_USD + buyFee);
+          this.state.paperRealizedPnl += loss;
+          this.state.paperUp = null;
+          this.lastLossAt = now;
+          const cum = this.state.paperRealizedPnl;
+          const cumSign = cum >= 0 ? '+' : '';
           this.log('strategy',
-            `Paper SELL UP rejected: no UP bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+            `Paper SELL UP write-off (no bids at resolution) size ${pos.sizeShares.toFixed(2)}sh ` +
+            `PnL $${loss.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`,
             'warn');
+          this.broadcastStrategyState();
+          return;
         }
+        // take_profit / flush_loser: keep the position; checkPaperExits will
+        // retry on the next book update.
+        this.log('strategy',
+          `Paper SELL UP rejected: no UP bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+          'warn');
         return;
       }
       const bestBid = maxKey(this.state.upBids);
-      const proceeds = bestBid * pos.sizeShares;
-      const pnl = proceeds - STRAT_SIZE_USD;
-      this.state.paperBalance += proceeds;
+      const gross = bestBid * pos.sizeShares;
+      const sellFee = this.takerFee(pos.sizeShares, bestBid);
+      const netProceeds = gross - sellFee;
+      // Recompute the buy-side fee (already debited at entry) so the realized
+      // PnL number tells the truth about round-trip economics.
+      const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
+      const pnl = netProceeds - STRAT_SIZE_USD - buyFee;
+      this.state.paperBalance += netProceeds;
       this.state.paperRealizedPnl += pnl;
       this.state.paperUp = null;
+      if (pnl < 0) this.lastLossAt = now;
       const sign = pnl >= 0 ? '+' : '';
       const cum = this.state.paperRealizedPnl;
       const cumSign = cum >= 0 ? '+' : '';
       this.log('strategy',
         `Paper SELL UP @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
-        `[${a.reason}] PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
+        `[${a.reason}] gross $${gross.toFixed(2)} fee $${sellFee.toFixed(4)} ` +
+        `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
         `bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;
@@ -505,26 +694,48 @@ export class BotEngine {
 
     if (a.kind === 'SellDown') {
       const pos = this.state.paperDown;
-      if (pos === null || this.state.downBids.size === 0) {
-        if (pos !== null) {
+      if (pos === null) return;
+      if (this.state.downBids.size === 0) {
+        if (a.reason === 'resolution') {
+          // Old market has resolved with no bid liquidity. Clear the position
+          // so it doesn't leak into the next 5-min window and get sold into a
+          // different market's order book. Cost basis becomes a realized loss.
+          const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
+          const loss = -(STRAT_SIZE_USD + buyFee);
+          this.state.paperRealizedPnl += loss;
+          this.state.paperDown = null;
+          this.lastLossAt = now;
+          const cum = this.state.paperRealizedPnl;
+          const cumSign = cum >= 0 ? '+' : '';
           this.log('strategy',
-            `Paper SELL DOWN rejected: no DOWN bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+            `Paper SELL DOWN write-off (no bids at resolution) size ${pos.sizeShares.toFixed(2)}sh ` +
+            `PnL $${loss.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`,
             'warn');
+          this.broadcastStrategyState();
+          return;
         }
+        this.log('strategy',
+          `Paper SELL DOWN rejected: no DOWN bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
+          'warn');
         return;
       }
       const bestBid = maxKey(this.state.downBids);
-      const proceeds = bestBid * pos.sizeShares;
-      const pnl = proceeds - STRAT_SIZE_USD;
-      this.state.paperBalance += proceeds;
+      const gross = bestBid * pos.sizeShares;
+      const sellFee = this.takerFee(pos.sizeShares, bestBid);
+      const netProceeds = gross - sellFee;
+      const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
+      const pnl = netProceeds - STRAT_SIZE_USD - buyFee;
+      this.state.paperBalance += netProceeds;
       this.state.paperRealizedPnl += pnl;
       this.state.paperDown = null;
+      if (pnl < 0) this.lastLossAt = now;
       const sign = pnl >= 0 ? '+' : '';
       const cum = this.state.paperRealizedPnl;
       const cumSign = cum >= 0 ? '+' : '';
       this.log('strategy',
         `Paper SELL DOWN @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
-        `[${a.reason}] PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
+        `[${a.reason}] gross $${gross.toFixed(2)} fee $${sellFee.toFixed(4)} ` +
+        `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
         `bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;

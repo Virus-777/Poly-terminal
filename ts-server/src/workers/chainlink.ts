@@ -12,6 +12,10 @@ export async function workerChainlink(engine: BotEngine, signal: AbortSignal): P
     }],
   });
 
+  // const timestamp = {
+  //   last: Date.now(),
+  // }
+
   await runWithReconnect({
     url: POLY_LIVE_WS,
     signal,
@@ -31,6 +35,10 @@ export async function workerChainlink(engine: BotEngine, signal: AbortSignal): P
         if (!Number.isFinite(price)) return;
         engine.state.chainlinkPrice = price;
         engine.state.chainlinkTs = Date.now() / 1000;
+
+        // console.log(`chainlink price: ${price} - ${Date.now() - timestamp.last}ms`);
+        // timestamp.last = Date.now();
+
         engine.broadcast({
           type: 'chainlink',
           ts: engine.state.chainlinkTs,

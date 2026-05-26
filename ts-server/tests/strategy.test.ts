@@ -10,7 +10,8 @@ function defaultCfg(): StratCfg {
   return {
     avgGap: 5.0, targetGapA: 10.0, targetGapB: 50.0,
     bSustainSeconds: 10.0, takeProfit: 0.08, maxEntryPrice: 0.90,
-    minTimeToClose: 30.0, deadZone: 10.0, flushWindowS: 10.0,
+    minTimeToClose: 30.0, minTimeFromOpen: 30.0, maxHoldSeconds: 120.0,
+    lossCooldownS: 30.0, deadZone: 10.0, flushWindowS: 10.0,
   };
 }
 

@@ -1,0 +1,91 @@
+INFO:     Started server process [36708]
+INFO:     Waiting for application startup.
+[13:41:19]    engine  BotEngine started
+[13:41:19]   binance  Connecting…
+[13:41:19]      poly  Waiting for market…
+[13:41:19]  strategy  Paper mode, balance $50.00, size $5.00, latency 200ms, avg_gap=$5.0 target_gap_a=$5.0 target_gap_b=$50.0 sustain=10s tp=0.08 max_entry=0.90 min_t=30s dead_zone=$10.0 flush=10s
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+[13:41:20]    market  btc-updown-5m-1779684000
+[13:41:20]      poly  Subscribing…
+INFO:     127.0.0.1:63980 - "WebSocket /ws" [accepted]
+INFO:     connection open
+[13:41:21]      clob  Authenticated ✓
+[13:41:21]   binance  Connected
+[13:41:21]      poly  Connected
+[13:41:22]    market  Target $77,185.07 (Binance @ window open, delta 82.9s)
+[13:41:23] preflight  CLOB reachable ✓ (server_time=1779684083)
+[13:45:30]    market  btc-updown-5m-1779684300
+[13:45:30]    market  Target $77,243.99 (Binance @ window open, delta 0.1s)
+[13:45:40]      poly  Subscribing…
+[13:45:42]      poly  Connected
+[13:50:12]    market  btc-updown-5m-1779684600
+[13:50:12]    market  Target $77,274.26 (Binance @ window open, delta 0.1s)
+[13:50:14]      poly  Subscribing…
+[13:50:16]      poly  Connected
+[13:50:24]      poly  Error – no close frame received or sent (retry in 3s)
+[13:50:27]      poly  Subscribing…
+[13:50:28]      poly  Connected
+[13:55:26]    market  btc-updown-5m-1779684900
+[13:55:26]    market  Target $77,373.61 (Binance @ window open, delta 0.4s)
+[13:55:26]      poly  Subscribing…
+[13:55:28]      poly  Connected
+[14:00:07]    market  btc-updown-5m-1779685200
+[14:00:07]    market  Target $77,391.07 (Binance @ window open, delta 0.0s)
+[14:00:08]      poly  Subscribing…
+[14:00:09]      poly  Connected
+[14:05:20]    market  btc-updown-5m-1779685500
+[14:05:20]    market  Target $77,340.01 (Binance @ window open, delta 0.0s)
+[14:05:21]      poly  Subscribing…
+[14:05:23]      poly  Connected
+[14:07:33]  strategy  Signal: BUY UP [strat_a]
+[14:07:34]  strategy  Paper BUY UP @ 0.2600 size 19.23sh ($5.00) [strat_a] bal $45.00
+[14:07:36]  strategy  Signal: SELL UP [take_profit]
+[14:07:37]  strategy  Paper SELL UP @ 0.7000 size 19.23sh [take_profit] PnL +$8.46 cum +$8.46 bal $58.46
+[14:07:50]  strategy  Signal: BUY UP [strat_b]
+[14:07:50]  strategy  Paper BUY UP @ 0.9000 size 5.56sh ($5.00) [strat_b] bal $53.46
+[14:08:33]  strategy  Signal: SELL UP [take_profit]
+[14:08:34]  strategy  Paper SELL UP @ 0.9800 size 5.56sh [take_profit] PnL +$0.44 cum +$8.91 bal $58.91
+[14:10:01]    market  btc-updown-5m-1779685800
+[14:10:01]    market  Target $77,390.01 (Binance @ window open, delta 0.1s)
+[14:10:03]      poly  Subscribing…
+[14:10:04]      poly  Connected
+[14:15:18]    market  btc-updown-5m-1779686100
+[14:15:18]    market  Target $77,421.26 (Binance @ window open, delta 0.2s)
+[14:15:18]      poly  Subscribing…
+[14:15:20]      poly  Connected
+[14:20:30]    market  btc-updown-5m-1779686400
+[14:20:30]    market  Target $77,408.10 (Binance @ window open, delta 0.0s)
+[14:20:33]      poly  Subscribing…
+[14:20:35]      poly  Connected
+[14:25:12]    market  btc-updown-5m-1779686700
+[14:25:12]    market  Target $77,385.05 (Binance @ window open, delta 0.1s)
+[14:25:15]      poly  Subscribing…
+[14:25:17]      poly  Connected
+[14:25:27]      poly  Error – no close frame received or sent (retry in 3s)
+[14:25:30]      poly  Subscribing…
+[14:25:31]      poly  Connected
+[14:30:24]    market  btc-updown-5m-1779687000
+[14:30:24]    market  Target $77,393.63 (Binance @ window open, delta 0.0s)
+[14:30:25]      poly  Subscribing…
+[14:30:27]      poly  Connected
+[14:31:55]  strategy  Signal: BUY UP [strat_b]
+[14:31:55]  strategy  Paper BUY UP @ 0.9000 size 5.56sh ($5.00) [strat_b] bal $53.91
+[14:34:41]  strategy  Signal: SELL UP [take_profit]
+[14:34:41]  strategy  Paper SELL UP @ 0.9800 size 5.56sh [take_profit] PnL +$0.44 cum +$9.35 bal $59.35
+[14:35:06]    market  btc-updown-5m-1779687300
+[14:35:06]    market  Target $77,421.48 (Binance @ window open, delta 0.2s)
+[14:35:08]      poly  Subscribing…
+[14:35:09]      poly  Connected
+[14:36:24]  strategy  Signal: BUY UP [strat_b]
+[14:36:24]  strategy  Paper BUY UP @ 0.8500 size 5.88sh ($5.00) [strat_b] bal $54.35
+[14:37:17]  strategy  Signal: SELL UP [take_profit]
+[14:37:17]  strategy  Paper SELL UP @ 0.9300 size 5.88sh [take_profit] PnL +$0.47 cum +$9.82 bal $59.82
+[14:37:24]  strategy  Signal: BUY UP [strat_b]
+[14:37:25]  strategy  Paper BUY UP @ 0.8900 size 5.62sh ($5.00) [strat_b] bal $54.82
+[14:38:53]  strategy  Signal: SELL UP [take_profit]
+[14:38:53]  strategy  Paper SELL UP @ 0.9700 size 5.62sh [take_profit] PnL +$0.45 cum +$10.27 bal $60.27
+[14:40:18]    market  btc-updown-5m-1779687600
+[14:40:18]    market  Target $77,454.57 (Binance @ window open, delta 0.2s)
+[14:40:18]      poly  Subscribing…
+[14:40:20]      poly  Connected

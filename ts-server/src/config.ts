@@ -41,6 +41,20 @@ export const STRAT_SIZE_USD         = num('STRAT_SIZE_USD', 5.0);
 export const STRAT_INITIAL_BALANCE  = num('STRAT_INITIAL_BALANCE', 50.0);
 export const STRAT_LATENCY_MS       = num('STRAT_LATENCY_MS', 200);
 
+// Polymarket taker-fee rate. Applied on every paper buy AND sell because the
+// bot always crosses the spread (lifts asks to enter, hits bids to exit), so
+// it is a taker on both legs. Formula: fee = shares × rate × p × (1 − p)
+// where p is the share price (0..1). Defaults to 0.07 (the Crypto category
+// rate per docs.polymarket.com/trading/fees). Set to 0 to disable.
+export const STRAT_FEE_RATE         = num('STRAT_FEE_RATE', 0.07);
+
+// Reversal exit: when an entry signal fires on the opposite side of a held
+// position (e.g. BuyDown signal while paperUp is held), close the held side
+// first as a stop-loss. The contrary entry signal is the strategy model
+// telling us we're on the wrong side. Caps the flush-loser tail. Set to 0
+// to keep the legacy dual-hold-until-window-end behavior.
+export const STRAT_REVERSE_EXIT     = bool1('STRAT_REVERSE_EXIT', '1');
+
 export type StratCfg = {
   avgGap: number;
   targetGapA: number;
@@ -49,6 +63,9 @@ export type StratCfg = {
   takeProfit: number;
   maxEntryPrice: number;
   minTimeToClose: number;
+  minTimeFromOpen: number;
+  maxHoldSeconds: number;
+  lossCooldownS: number;
   deadZone: number;
   flushWindowS: number;
 };
@@ -61,6 +78,9 @@ export const STRAT_CFG: StratCfg = {
   takeProfit:       num('STRAT_TAKE_PROFIT',         0.08),
   maxEntryPrice:    num('STRAT_MAX_ENTRY_PRICE',     0.90),
   minTimeToClose:   num('STRAT_MIN_TIME_TO_CLOSE_S', 30.0),
+  minTimeFromOpen:  num('STRAT_MIN_TIME_FROM_OPEN_S', 30.0),
+  maxHoldSeconds:   num('STRAT_MAX_HOLD_S',          120.0),
+  lossCooldownS:    num('STRAT_LOSS_COOLDOWN_S',     30.0),
   deadZone:         num('STRAT_DEAD_ZONE',           10.0),
   flushWindowS:     num('STRAT_FLUSH_WINDOW_S',      10.0),
 };

@@ -55,6 +55,10 @@ export type WireStrategy = {
   realized_pnl: number;
   has_paper_up: boolean;
   has_paper_down: boolean;
+  // Share-price (0..1) at which the paper position was filled. null when no
+  // position. UI renders this next to the "hold UP/DOWN" indicator.
+  paper_up_entry_price: number | null;
+  paper_down_entry_price: number | null;
 };
 
 export type WireEngineState = {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
-import { fmtUSD, fmtChange } from '../format';
+import { fmtUSD, fmtChange, fmtCents } from '../format';
 
 function ConnDot({ on, label }: { on: boolean; label: string }) {
   return (
@@ -27,10 +27,22 @@ function PaperBadge() {
   const pnl = strategy.realizedPnl;
   const pnlSign = pnl >= 0 ? '+' : '';
   const pnlColor = pnl >= 0 ? 'text-green-500' : 'text-red-500';
-  const heldSides = [
-    strategy.hasPaperUp   ? 'UP'   : null,
-    strategy.hasPaperDown ? 'DOWN' : null,
-  ].filter(Boolean).join('+');
+  const heldLabels: string[] = [];
+  if (strategy.hasPaperUp) {
+    heldLabels.push(
+      strategy.paperUpEntryPrice !== null
+        ? `UP at ${fmtCents(strategy.paperUpEntryPrice)}`
+        : 'UP',
+    );
+  }
+  if (strategy.hasPaperDown) {
+    heldLabels.push(
+      strategy.paperDownEntryPrice !== null
+        ? `DOWN at ${fmtCents(strategy.paperDownEntryPrice)}`
+        : 'DOWN',
+    );
+  }
+  const heldText = heldLabels.join(' + ');
   return (
     <span className="inline-flex items-center gap-2 ml-2 px-2 py-0.5 rounded bg-yellow-300/20 border border-yellow-300/40 text-yellow-300 text-xs font-semibold tracking-wide"
           title={`Paper trading active — $${strategy.sizeUsd.toFixed(2)} per entry, ${strategy.latencyMs.toFixed(0)}ms latency sim`}>
@@ -39,8 +51,8 @@ function PaperBadge() {
       <span className="tabular-nums text-white">{fmtUSD(strategy.balance)}</span>
       <span className="text-text-dim font-normal">PnL</span>
       <span className={`tabular-nums ${pnlColor}`}>{pnlSign}{fmtUSD(pnl)}</span>
-      {heldSides && (
-        <span className="text-text-dim font-normal">hold {heldSides}</span>
+      {heldText && (
+        <span className="text-text-dim font-normal">hold {heldText}</span>
       )}
     </span>
   );

@@ -3,11 +3,16 @@ import type { StratCfg } from './config.js';
 export type { StratCfg };
 
 // ── Action types (discriminated union — replaces Python's frozen dataclasses) ─
+// 'reversal' is dispatched by engine.applyPaperAction (NOT by computeActions)
+// when an entry signal fires on the opposite side of a held position — the
+// model itself saying "the trend reversed against your current position".
+// 'max_hold' is dispatched by engine.checkPaperExits when a position has been
+// held longer than STRAT_MAX_HOLD_S — caps the flush-loser tail.
 export type Action =
   | { kind: 'BuyUp';   trigger: 'strat_a' | 'strat_b' }
   | { kind: 'BuyDown'; trigger: 'strat_a' | 'strat_b' }
-  | { kind: 'SellUp';   reason: 'take_profit' | 'flush_loser' | 'resolution' }
-  | { kind: 'SellDown'; reason: 'take_profit' | 'flush_loser' | 'resolution' };
+  | { kind: 'SellUp';   reason: 'take_profit' | 'flush_loser' | 'resolution' | 'reversal' | 'max_hold' }
+  | { kind: 'SellDown'; reason: 'take_profit' | 'flush_loser' | 'resolution' | 'reversal' | 'max_hold' };
 
 // State surface the pure strategy reads. EngineState extends/satisfies this.
 export type EngineStateForStrategy = {
@@ -51,6 +56,7 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
 
   const actions: Action[] = [];
   const tRemaining = state.market.endTs - now;
+  const tFromOpen  = now - (state.market.endTs - 300);   // window length is 300s
   const btc = state.btcPrice;
   const target = state.targetPrice;
   const inDeadZone = Math.abs(btc - target) < cfg.deadZone;
@@ -61,6 +67,7 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
   const commonGates =
     !inDeadZone
     && tRemaining > cfg.minTimeToClose
+    && tFromOpen >= cfg.minTimeFromOpen
     && target > 0.0;
 
   const last10Prices = state.last10Prices.slice(1);
@@ -68,23 +75,27 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
     ? last10Prices.reduce((s, x) => s + x, 0) / 10
     : 0;
 
+  // console.log(`computeActions: btc=${btc} avg10=${avg10} delta=${btc - avg10}`);
+
   // Strategy A (UP)
-  if (!upPending && commonGates && state.last10Prices.length === 10 && state.upAsks.size > 0) {
+  if (!upPending && commonGates && last10Prices.length === 10 && state.upAsks.size > 0) {
     const bestAsk = minKey(state.upAsks);
     if (btc > avg10 + cfg.avgGap        // BTC price is above 10-period average by avgGap (e.g. $20)
         && avg10 > target + cfg.targetGapA
         && bestAsk <= cfg.maxEntryPrice) {
+      console.log(`Strategy A UP triggered: btc=${btc} avg10=${avg10} delta=${btc - avg10} target=${target} deltaT=${avg10 - target} bestAsk=${bestAsk}`);
       actions.push({ kind: 'BuyUp', trigger: 'strat_a' });
       upPending = true;
     }
   }
 
   // Strategy A (DOWN)
-  if (!downPending && commonGates && state.last10Prices.length === 10 && state.downAsks.size > 0) {
+  if (!downPending && commonGates && last10Prices.length === 10 && state.downAsks.size > 0) {
     const bestAsk = minKey(state.downAsks);
     if (btc < avg10 - cfg.avgGap
         && avg10 < target - cfg.targetGapA
         && bestAsk <= cfg.maxEntryPrice) {
+      console.log(`Strategy A DOWN triggered: btc=${btc} avg10=${avg10} delta=${avg10 - btc} target=${target} deltaT=${target - avg10} bestAsk=${bestAsk}`);
       actions.push({ kind: 'BuyDown', trigger: 'strat_a' });
       downPending = true;
     }

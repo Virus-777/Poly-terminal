@@ -63,6 +63,8 @@ export interface WireStrategy {
   realized_pnl:   number;
   has_paper_up:   boolean;
   has_paper_down: boolean;
+  paper_up_entry_price:   number | null;
+  paper_down_entry_price: number | null;
 }
 
 export interface WireLogEntry {

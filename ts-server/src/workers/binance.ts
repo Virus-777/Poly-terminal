@@ -4,6 +4,11 @@ import { BINANCE_WS_URL } from '../config.js';
 
 export async function workerBinance(engine: BotEngine, signal: AbortSignal): Promise<void> {
   engine.log('binance', 'Connecting…');
+
+  const timestamp = {
+    last: Date.now(),
+  }
+
   await runWithReconnect({
     url: BINANCE_WS_URL,
     signal,
@@ -18,6 +23,10 @@ export async function workerBinance(engine: BotEngine, signal: AbortSignal): Pro
       try { msg = JSON.parse(raw); } catch { return; }
       if (msg?.e !== 'trade') return;
       const price = Number(msg.p);
+      
+      // console.log(`binance price: ${price} - ${Date.now() - timestamp.last}ms`);
+      timestamp.last = Date.now();
+
       if (Number.isFinite(price)) engine.onSpotTick(price);
     },
   });
