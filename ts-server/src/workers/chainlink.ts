@@ -1,8 +1,12 @@
 import { BotEngine } from '../engine.js';
 import { runWithReconnect } from '../util/ws-client.js';
-import { POLY_LIVE_WS } from '../config.js';
+import { POLY_LIVE_WS, BTC_PRICE_SOURCE } from '../config.js';
 
 export async function workerChainlink(engine: BotEngine, signal: AbortSignal): Promise<void> {
+  const feedsStrategy = BTC_PRICE_SOURCE === 'chainlink';
+  if (feedsStrategy) {
+    engine.log('chainlink', 'BTC_PRICE_SOURCE=chainlink — Chainlink feed drives strategy');
+  }
   const subscribePayload = JSON.stringify({
     action: 'subscribe',
     subscriptions: [{
@@ -44,6 +48,13 @@ export async function workerChainlink(engine: BotEngine, signal: AbortSignal): P
           ts: engine.state.chainlinkTs,
           data: { price },
         });
+
+        // Drive the strategy when Chainlink is the configured source.
+        // Same call the Binance worker normally makes — updates btcPrice,
+        // spotHistory, last10Prices, wakes the strategy worker, broadcasts
+        // btc_tick. The chainlinkPrice/chainlinkTs above still update so the
+        // secondary "resolution price" UI display stays in sync.
+        if (feedsStrategy) engine.onSpotTick(price);
       }
     },
   });

@@ -33,6 +33,18 @@ export const POLY_WS_URL   = 'wss://ws-subscriptions-clob.polymarket.com/ws/mark
 export const POLY_LIVE_WS  = 'wss://ws-live-data.polymarket.com';
 export const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/btcusdt@trade';
 export const CHAIN_ID      = 137;
+
+// ── BTC price source ────────────────────────────────────────────────────────
+// Which feed drives engine.onSpotTick (i.e. state.btcPrice, spotHistory,
+// last10Prices, tickSignal, btc_tick broadcast).
+//   'binance'   — Binance BTC/USDT @trade WS (sub-second, what we used originally)
+//   'chainlink' — Polymarket live-data Chainlink BTC/USD WS (what the market
+//                 actually resolves on; slower cadence but matches resolution)
+// The non-chosen feed still connects (UI shows its dot, chainlinkPrice still
+// tracked for the secondary display) — it just doesn't feed strategy.
+const _src = str('BTC_PRICE_SOURCE', 'binance').toLowerCase();
+export const BTC_PRICE_SOURCE: 'binance' | 'chainlink' =
+  _src === 'chainlink' ? 'chainlink' : 'binance';
 export const OUTCOME_TOKEN_DECIMALS = 6;
 
 // ── Strategy v4 (paper) ─────────────────────────────────────────────────────

@@ -307,32 +307,34 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperDown).toBeNull();
   });
 
-  it('max_hold: SKIPS force-sell when still winning (btc on our side AND bid >= entry)', () => {
-    // UP position held >2min, but BTC is still in UP territory and bid hasn't
-    // fallen below entry. Don't force a sale just because the clock ran out.
+  it('max_hold: SKIPS force-sell when BTC is safely on our side (btc >= target+10)', () => {
+    // UP position held >2min and BTC sits clearly above the target ($100 above
+    // target, well past the +10 safety margin). Don't force a sale just
+    // because the clock ran out — the trade is still going our way.
     setMarket(eng, 1_000_000_000 + 200);   // 200s remaining
     eng.state.paperUp = { side: 'up', entryPrice: 0.45, sizeShares: 11.11,
                           entryTs: 1_000_000_000 - 150, trigger: 'strat_a' };  // held 150s > 120
     eng.state.paperBalance = 44.81;
     eng.state.btcPrice = 77_500;
-    eng.state.targetPrice = 77_400;        // btc > target → still in UP territory
-    eng.state.upBids = new Map([[0.50, 100]]);  // 0.50 >= entry 0.45 ✓, < entry+0.08 (TP)
+    eng.state.targetPrice = 77_400;        // btc - target = 100, >= +10 margin
+    eng.state.upBids = new Map([[0.50, 100]]);  // bid above entry, < entry+0.08 TP
     trigger(eng);
-    expect(eng.state.paperUp).not.toBeNull();   // held
-    expect(eng.state.paperBalance).toBe(44.81); // untouched
+    expect(eng.state.paperUp).not.toBeNull();
+    expect(eng.state.paperBalance).toBe(44.81);
   });
 
-  it('max_hold: FIRES when held >2min and bid has fallen below entry', () => {
+  it('max_hold: FIRES when held >2min and BTC margin has shrunk (< target+10)', () => {
+    // BTC dropped close to target but still slightly above it. The +10 safety
+    // margin is gone, so max_hold force-sells even though btc > target.
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperUp = { side: 'up', entryPrice: 0.45, sizeShares: 11.11,
                           entryTs: 1_000_000_000 - 150, trigger: 'strat_a' };
     eng.state.paperBalance = 44.81;
-    eng.state.btcPrice = 77_500;
-    eng.state.targetPrice = 77_400;        // btc still above target
-    eng.state.upBids = new Map([[0.40, 100]]);  // 0.40 < entry 0.45 → underwater
+    eng.state.btcPrice = 77_405;
+    eng.state.targetPrice = 77_400;        // btc - target = 5, < +10 margin
+    eng.state.upBids = new Map([[0.50, 100]]);
     trigger(eng);
-    expect(eng.state.paperUp).toBeNull();       // force-sold
-    expect(eng.state.paperRealizedPnl).toBeLessThan(0);
+    expect(eng.state.paperUp).toBeNull();
   });
 
   it('max_hold: FIRES when held >2min and BTC has crossed against us (UP)', () => {
@@ -347,13 +349,15 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperUp).toBeNull();       // force-sold
   });
 
-  it('max_hold: SKIPS on DOWN when btc < target AND bid stable', () => {
+  it('max_hold: SKIPS on DOWN when BTC is safely on our side (btc <= target-10)', () => {
+    // Mirror of the UP "safely on our side" case: DOWN held, BTC well below
+    // target → still going our way → don't force a sale.
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperDown = { side: 'down', entryPrice: 0.45, sizeShares: 11.11,
                             entryTs: 1_000_000_000 - 150, trigger: 'strat_a' };
     eng.state.paperBalance = 44.81;
     eng.state.btcPrice = 77_300;
-    eng.state.targetPrice = 77_400;        // btc < target → still in DOWN territory
+    eng.state.targetPrice = 77_400;        // target - btc = 100, well past -10 margin
     eng.state.downBids = new Map([[0.50, 100]]);
     trigger(eng);
     expect(eng.state.paperDown).not.toBeNull();
