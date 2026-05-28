@@ -67,10 +67,14 @@ export interface Strategy {
   latencyMs:     number;
   balance:       number;
   realizedPnl:   number;
-  hasPaperUp:    boolean;
-  hasPaperDown:  boolean;
-  paperUpEntryPrice:   number | null;
-  paperDownEntryPrice: number | null;
+  paperPair: {
+    mainSide: 'up' | 'down';
+    mainEntryPrice: number;
+    oppEntryPrice: number | null;
+    sizeShares: number;
+    entryTs: number;
+    trigger: 'strat_a' | 'strat_b';
+  } | null;
 }
 
 interface State {
@@ -86,6 +90,9 @@ interface State {
   orders:        OpenOrder[];
   logs:          LogEntry[];
   strategy:      Strategy;
+  // Cumulative realized paper-PnL plotted over time. Seeded from snapshot,
+  // appended on every `strategy` event where realizedPnl changes.
+  pnlHistory:    [number, number][];
   serverTimeOffsetMs: number;
   reset:        () => void;
   connect:      () => void;
@@ -95,8 +102,7 @@ interface State {
 const emptyStrategy: Strategy = {
   enabled: false, sizeUsd: 0, latencyMs: 0,
   balance: 0, realizedPnl: 0,
-  hasPaperUp: false, hasPaperDown: false,
-  paperUpEntryPrice: null, paperDownEntryPrice: null,
+  paperPair: null,
 };
 
 const emptyOrderbook: Orderbook = {
@@ -201,10 +207,14 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
     latencyMs:    s.latency_ms,
     balance:      s.balance,
     realizedPnl:  s.realized_pnl,
-    hasPaperUp:   s.has_paper_up,
-    hasPaperDown: s.has_paper_down,
-    paperUpEntryPrice:   s.paper_up_entry_price,
-    paperDownEntryPrice: s.paper_down_entry_price,
+    paperPair: s.paper_pair === null ? null : {
+      mainSide:       s.paper_pair.main_side,
+      mainEntryPrice: s.paper_pair.main_entry_price,
+      oppEntryPrice:  s.paper_pair.opp_entry_price,
+      sizeShares:     s.paper_pair.size_shares,
+      entryTs:        s.paper_pair.entry_ts,
+      trigger:        s.paper_pair.trigger,
+    },
   };
 }
 
@@ -222,6 +232,7 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     orders:        [],
     logs:          [],
     strategy:      { ...emptyStrategy },
+    pnlHistory:    [],
     serverTimeOffsetMs: 0,
   };
 }
@@ -283,10 +294,14 @@ export function applyEvent(ev: WireEvent): void {
   const set = useStore.setState;
   switch (ev.type) {
     case 'snapshot': {
+      const strat = strategyFromWire(ev.data.strategy);
       set({
         ...applyState(ev.data.state),
         logs: ev.data.logs.map(l => ({ ...l })),
-        strategy: strategyFromWire(ev.data.strategy),
+        strategy: strat,
+        // Seed PnL history with the snapshot's realized value so the chart has
+        // a starting point even before the first trade-time `strategy` event.
+        pnlHistory: [[ev.ts, strat.realizedPnl]],
         serverTimeOffsetMs: ev.ts * 1000 - Date.now(),
       });
       return;
@@ -353,18 +368,31 @@ export function applyEvent(ev: WireEvent): void {
       return;
     }
     case 'strategy': {
+      const cur = useStore.getState();
+      const newPnl = ev.data.realized_pnl;
+      // Append a PnL point only when realized value moved. Strategy events also
+      // fire on opp-leg fills and balance broadcasts where realizedPnl is unchanged.
+      const last = cur.pnlHistory[cur.pnlHistory.length - 1];
+      const pnlHistory = (last && last[1] === newPnl)
+        ? cur.pnlHistory
+        : [...cur.pnlHistory, [ev.ts, newPnl] as [number, number]];
       set({
         strategy: {
           enabled:      ev.data.enabled,
           sizeUsd:      ev.data.size_usd,
           latencyMs:    ev.data.latency_ms,
           balance:      ev.data.balance,
-          realizedPnl:  ev.data.realized_pnl,
-          hasPaperUp:   ev.data.has_paper_up,
-          hasPaperDown: ev.data.has_paper_down,
-          paperUpEntryPrice:   ev.data.paper_up_entry_price,
-          paperDownEntryPrice: ev.data.paper_down_entry_price,
+          realizedPnl:  newPnl,
+          paperPair: ev.data.paper_pair === null ? null : {
+            mainSide:       ev.data.paper_pair.main_side,
+            mainEntryPrice: ev.data.paper_pair.main_entry_price,
+            oppEntryPrice:  ev.data.paper_pair.opp_entry_price,
+            sizeShares:     ev.data.paper_pair.size_shares,
+            entryTs:        ev.data.paper_pair.entry_ts,
+            trigger:        ev.data.paper_pair.trigger,
+          },
         },
+        pnlHistory,
       });
       return;
     }

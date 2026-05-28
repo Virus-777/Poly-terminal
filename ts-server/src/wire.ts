@@ -47,18 +47,22 @@ export type WireLogEntry = {
   msg: string;
 };
 
+export type WirePaperPair = {
+  main_side: 'up' | 'down';
+  main_entry_price: number;
+  opp_entry_price: number | null;
+  size_shares: number;
+  entry_ts: number;
+  trigger: 'strat_a' | 'strat_b';
+};
+
 export type WireStrategy = {
   enabled: boolean;
   size_usd: number;
   latency_ms: number;
   balance: number;
   realized_pnl: number;
-  has_paper_up: boolean;
-  has_paper_down: boolean;
-  // Share-price (0..1) at which the paper position was filled. null when no
-  // position. UI renders this next to the "hold UP/DOWN" indicator.
-  paper_up_entry_price: number | null;
-  paper_down_entry_price: number | null;
+  paper_pair: WirePaperPair | null;
 };
 
 export type WireEngineState = {

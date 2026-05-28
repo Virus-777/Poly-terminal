@@ -27,22 +27,16 @@ function PaperBadge() {
   const pnl = strategy.realizedPnl;
   const pnlSign = pnl >= 0 ? '+' : '';
   const pnlColor = pnl >= 0 ? 'text-green-500' : 'text-red-500';
-  const heldLabels: string[] = [];
-  if (strategy.hasPaperUp) {
-    heldLabels.push(
-      strategy.paperUpEntryPrice !== null
-        ? `UP at ${fmtCents(strategy.paperUpEntryPrice)}`
-        : 'UP',
-    );
+  let heldText = '';
+  if (strategy.paperPair) {
+    const p = strategy.paperPair;
+    const mainLabel = `${p.mainSide.toUpperCase()} at ${fmtCents(p.mainEntryPrice)}`;
+    const oppSide   = p.mainSide === 'up' ? 'DOWN' : 'UP';
+    const oppLabel  = p.oppEntryPrice !== null
+      ? ` + ${oppSide} at ${fmtCents(p.oppEntryPrice)}`
+      : '';
+    heldText = mainLabel + oppLabel;
   }
-  if (strategy.hasPaperDown) {
-    heldLabels.push(
-      strategy.paperDownEntryPrice !== null
-        ? `DOWN at ${fmtCents(strategy.paperDownEntryPrice)}`
-        : 'DOWN',
-    );
-  }
-  const heldText = heldLabels.join(' + ');
   return (
     <span className="inline-flex items-center gap-2 ml-2 px-2 py-0.5 rounded bg-yellow-300/20 border border-yellow-300/40 text-yellow-300 text-xs font-semibold tracking-wide"
           title={`Paper trading active — $${strategy.sizeUsd.toFixed(2)} per entry, ${strategy.latencyMs.toFixed(0)}ms latency sim`}>

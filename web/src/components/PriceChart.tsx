@@ -237,7 +237,7 @@ function ChartCanvas() {
 
 export default function PriceChart() {
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-[99%]">
       <PriceChartHeader />
       <div className="flex-1 min-h-0">
         <ChartCanvas />

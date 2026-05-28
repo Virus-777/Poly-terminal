@@ -60,26 +60,27 @@ export const STRAT_LATENCY_MS       = num('STRAT_LATENCY_MS', 200);
 // rate per docs.polymarket.com/trading/fees). Set to 0 to disable.
 export const STRAT_FEE_RATE         = num('STRAT_FEE_RATE', 0.07);
 
-// Reversal exit: when an entry signal fires on the opposite side of a held
-// position (e.g. BuyDown signal while paperUp is held), close the held side
-// first as a stop-loss. The contrary entry signal is the strategy model
-// telling us we're on the wrong side. Caps the flush-loser tail. Set to 0
-// to keep the legacy dual-hold-until-window-end behavior.
-export const STRAT_REVERSE_EXIT     = bool1('STRAT_REVERSE_EXIT', '1');
+// Deprecated env vars (ignored if set): STRAT_TAKE_PROFIT, STRAT_FLUSH_WINDOW_S,
+// STRAT_MAX_HOLD_S, STRAT_LOSS_COOLDOWN_S, STRAT_REVERSE_EXIT.
 
 export type StratCfg = {
   avgGap: number;
   targetGapA: number;
   targetGapB: number;
   bSustainSeconds: number;
-  takeProfit: number;
+  minEntryPrice: number;
   maxEntryPrice: number;
   minTimeToClose: number;
   minTimeFromOpen: number;
-  maxHoldSeconds: number;
-  lossCooldownS: number;
   deadZone: number;
-  flushWindowS: number;
+  // Hedge params (all in cents — divided by 100 at the comparison/fill site)
+  hedgeOffset: number;
+  hedgeDeltaMain: number;
+  hedgeDeltaOpp: number;
+  hedgeEmergencyMain: number;
+  hedgeEmergencyOpp: number;
+  hedgeOppFloor: number;
+  hedgeOppFloorTrigger: number;
 };
 
 export const STRAT_CFG: StratCfg = {
@@ -87,12 +88,16 @@ export const STRAT_CFG: StratCfg = {
   targetGapA:       num('STRAT_TARGET_GAP_A',        10.0),
   targetGapB:       num('STRAT_TARGET_GAP_B',        50.0),
   bSustainSeconds:  num('STRAT_B_SUSTAIN_S',         10.0),
-  takeProfit:       num('STRAT_TAKE_PROFIT',         0.08),
+  minEntryPrice:    num('STRAT_MIN_ENTRY_PRICE',     0.40),
   maxEntryPrice:    num('STRAT_MAX_ENTRY_PRICE',     0.90),
   minTimeToClose:   num('STRAT_MIN_TIME_TO_CLOSE_S', 30.0),
   minTimeFromOpen:  num('STRAT_MIN_TIME_FROM_OPEN_S', 30.0),
-  maxHoldSeconds:   num('STRAT_MAX_HOLD_S',          120.0),
-  lossCooldownS:    num('STRAT_LOSS_COOLDOWN_S',     30.0),
   deadZone:         num('STRAT_DEAD_ZONE',           10.0),
-  flushWindowS:     num('STRAT_FLUSH_WINDOW_S',      10.0),
+  hedgeOffset:           num('STRAT_HEDGE_OFFSET',            3),
+  hedgeDeltaMain:        num('STRAT_HEDGE_DELTA_MAIN',        15),
+  hedgeDeltaOpp:         num('STRAT_HEDGE_DELTA_OPP',         8),
+  hedgeEmergencyMain:    num('STRAT_HEDGE_EMERGENCY_MAIN',    51),
+  hedgeEmergencyOpp:     num('STRAT_HEDGE_EMERGENCY_OPP',     57),
+  hedgeOppFloor:         num('STRAT_HEDGE_OPP_FLOOR',         10),
+  hedgeOppFloorTrigger:  num('STRAT_HEDGE_OPP_FLOOR_TRIGGER', 8),
 };

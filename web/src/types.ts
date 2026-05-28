@@ -61,10 +61,14 @@ export interface WireStrategy {
   latency_ms:     number;
   balance:        number;
   realized_pnl:   number;
-  has_paper_up:   boolean;
-  has_paper_down: boolean;
-  paper_up_entry_price:   number | null;
-  paper_down_entry_price: number | null;
+  paper_pair: {
+    main_side: 'up' | 'down';
+    main_entry_price: number;
+    opp_entry_price: number | null;
+    size_shares: number;
+    entry_ts: number;
+    trigger: 'strat_a' | 'strat_b';
+  } | null;
 }
 
 export interface WireLogEntry {

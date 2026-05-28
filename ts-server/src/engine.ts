@@ -4,7 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   STRAT_ENABLED, STRAT_SIZE_USD, STRAT_INITIAL_BALANCE, STRAT_LATENCY_MS,
-  STRAT_CFG, STRAT_FEE_RATE, STRAT_REVERSE_EXIT,
+  STRAT_CFG, STRAT_FEE_RATE,
 } from './config.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,7 +12,7 @@ const __dirname = dirname(__filename);
 // Both src/ (tsx) and dist/ (compiled) sit one level under ts-server/, so
 // `../logs` always lands at ts-server/logs.
 const LOG_DIR = resolve(__dirname, '../logs');
-import type { BtcMarket, Position, OpenOrder, PaperPosition } from './models.js';
+import type { BtcMarket, Position, OpenOrder, PaperPair } from './models.js';
 import type { EngineStateForStrategy, Action } from './strategy.js';
 import { SubscriberQueue } from './util/pubsub.js';
 import { makeDeferred, type Deferred } from './util/deferred.js';
@@ -52,7 +52,7 @@ function freshState(): EngineState {
     balance: -1, portfolioVal: 0,
     positions: [], openOrders: [],
     last10Prices: [],
-    paperUp: null, paperDown: null,
+    paperPair: null,
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     paperRealizedPnl: 0,
     paperBalance: STRAT_INITIAL_BALANCE,
@@ -102,8 +102,8 @@ export class BotEngine {
   private obDirty = false;
   private obTimer: NodeJS.Timeout | null = null;
 
-  // Paper-fill latency dispatch dedupe (per side)
-  readonly inFlight: Map<'up' | 'down', Action> = new Map();
+  // Paper-fill latency dispatch dedupe (single-pair invariant)
+  readonly inFlight: Map<'pair', Action> = new Map();
 
   // Warmup gate: bot won't trade for the first WARMUP_SECONDS after start.
   // Lets the order book, target price, and price history populate first.
@@ -115,12 +115,6 @@ export class BotEngine {
   // appending to and re-resolve it when the local-date string flips.
   private logFilePath: string | null = null;
   private logFileDate = '';
-
-  // Loss cooldown: timestamp of the most recent losing exit (any side, any
-  // reason). New buy signals are blocked while now - lastLossAt < STRAT_LOSS_COOLDOWN_S.
-  // Mitigates whipsaw cascades where a reversal loss is immediately followed
-  // by a contrary entry that also reverses.
-  private lastLossAt = 0;
 
   get signal(): AbortSignal { return this.aborter.signal; }
   get isStopped(): boolean { return this.stopped; }
@@ -243,10 +237,14 @@ export class BotEngine {
       latency_ms: STRAT_LATENCY_MS,
       balance: s.paperBalance,
       realized_pnl: s.paperRealizedPnl,
-      has_paper_up:   s.paperUp   !== null,
-      has_paper_down: s.paperDown !== null,
-      paper_up_entry_price:   s.paperUp?.entryPrice   ?? null,
-      paper_down_entry_price: s.paperDown?.entryPrice ?? null,
+      paper_pair: s.paperPair === null ? null : {
+        main_side: s.paperPair.mainSide,
+        main_entry_price: s.paperPair.mainEntryPrice,
+        opp_entry_price: s.paperPair.oppEntryPrice,
+        size_shares: s.paperPair.sizeShares,
+        entry_ts: s.paperPair.entryTs,
+        trigger: s.paperPair.trigger,
+      },
     };
     return {
       type: 'snapshot',
@@ -398,6 +396,14 @@ export class BotEngine {
       },
     });
 
+    // Try to fill the opp leg first — opp ask only drops to oppLimit AFTER
+    // the market has reacted to the main entry, so it almost never fills at
+    // the moment of BuyPair dispatch. Polling here on every book update lets
+    // a resting opp limit fire whenever the book offers it. Filling before
+    // checkPaperExits means a fresh hedge is in place if an emergency or
+    // profit exit fires on the same tick.
+    this.tryFillPendingOpp();
+
     // Exits react to book updates here rather than waiting for the next BTC
     // tick to wake the strategy worker — more responsive when the OB moves
     // faster than the spot feed. Dedupe via inFlight prevents repeat dispatch.
@@ -405,67 +411,76 @@ export class BotEngine {
   }
 
   /**
-   * Dispatch take-profit / flush-loser / max-hold exits when the order book
-   * triggers them. Take-profit and flush-loser are mutually exclusive per
-   * side (bestBid can't be both >= entry+tp AND < entry). Max-hold force-
-   * sells positions older than STRAT_MAX_HOLD_S regardless of book state —
-   * caps the flush-loser tail at ~2 minutes instead of letting losers ride
-   * to the last 10s of the 5-min window.
+   * If a pair is open but its opp leg never filled (oppEntryPrice === null),
+   * check whether the opp best-ask has dropped to ≤ oppLimit and fill at the
+   * limit price if so. Called from flushOrderBook on every book update. Idempotent
+   * via the early-return check on oppEntryPrice.
+   */
+  private tryFillPendingOpp(): void {
+    const p = this.state.paperPair;
+    if (p === null) return;
+    if (p.oppEntryPrice !== null) return;
+
+    const oppAsks = p.mainSide === 'up' ? this.state.downAsks : this.state.upAsks;
+    if (oppAsks.size === 0) return;
+
+    const minKey = (m: Map<number, number>) => {
+      let r = Infinity; for (const k of m.keys()) if (k < r) r = k; return r;
+    };
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+    const oppLimitCents = 99 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeOffset;
+    const oppLimit      = clamp(oppLimitCents, 1, 99) / 100;
+
+    const bestAskOpp = minKey(oppAsks);
+    if (bestAskOpp > oppLimit) return;
+
+    const oppCost = p.sizeShares * oppLimit;
+    const oppFee  = this.takerFee(p.sizeShares, oppLimit);
+    this.state.paperBalance -= (oppCost + oppFee);
+    this.state.paperPair = { ...p, oppEntryPrice: oppLimit };
+
+    const heldFor = (Date.now() / 1000) - p.entryTs;
+    const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
+    this.log('strategy',
+      `Paper BuyPair opp leg filled ${oppSide} @ ${oppLimit.toFixed(4)} ` +
+      `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
+      `(${heldFor.toFixed(1)}s after main entry) bal $${this.state.paperBalance.toFixed(2)}`);
+    this.broadcastStrategyState();
+  }
+
+  /**
+   * Dispatch profit-exit or emergency-exit when the main-side best-bid crosses
+   * the configured thresholds. Triggered from flushOrderBook so exits react on
+   * order-book updates instead of waiting for the next BTC tick. Resolution
+   * payouts are dispatched separately from onMarketRotation.
    */
   private checkPaperExits(): void {
     const s = this.state;
     if (s.market === null) return;
-    if (s.paperUp === null && s.paperDown === null) return;
-
-    const tp = STRAT_CFG.takeProfit;
-    const flushWindow = STRAT_CFG.flushWindowS;
-    const maxHold = STRAT_CFG.maxHoldSeconds;
-    const now = Date.now() / 1000;
-    const tRemaining = s.market.endTs - now;
+    if (s.paperPair === null) return;
 
     const maxKey = (m: Map<number, number>) => {
       let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
     };
 
-    const btc = s.btcPrice;
-    const target = s.targetPrice;
+    const p = s.paperPair;
+    const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
+    if (mainBids.size === 0) return;
 
-    if (s.paperUp !== null && s.upBids.size > 0) {
-      const bestBid = maxKey(s.upBids);
-      const heldFor = now - s.paperUp.entryTs;
-      // Skip the max-hold force-sell when the trade is still going our way:
-      // BTC remains in UP territory (above target) AND share price hasn't
-      // fallen below entry. Max-hold is meant as a stop-loss for stale
-      // losers, not a time-stop on positions that are still working.
-      const upStillWinning = target > 0 && btc >= target + 10;
+    const bestMainBid   = maxKey(mainBids);
+    const sellMainLimit = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
+    const emergencyMain = STRAT_CFG.hedgeEmergencyMain / 100;
 
-      if (bestBid >= s.paperUp.entryPrice + tp) {
-        this.applyPaperAction({ kind: 'SellUp', reason: 'take_profit' });
-      } else if (heldFor >= maxHold && !upStillWinning) {
-        this.applyPaperAction({ kind: 'SellUp', reason: 'max_hold' });
-      } else if (tRemaining <= flushWindow && bestBid < s.paperUp.entryPrice) {
-        this.applyPaperAction({ kind: 'SellUp', reason: 'flush_loser' });
-      }
-    }
-
-    if (s.paperDown !== null && s.downBids.size > 0) {
-      const bestBid = maxKey(s.downBids);
-      const heldFor = now - s.paperDown.entryTs;
-      // Mirror: DOWN keeps holding past max-hold if BTC is still in DOWN
-      // territory and the DOWN share price hasn't fallen.
-      const downStillWinning = target > 0 && btc <= target - 10;
-      
-      if (bestBid >= s.paperDown.entryPrice + tp) {
-        this.applyPaperAction({ kind: 'SellDown', reason: 'take_profit' });
-      } else if (heldFor >= maxHold && !downStillWinning) {
-        this.applyPaperAction({ kind: 'SellDown', reason: 'max_hold' });
-      } else if (tRemaining <= flushWindow && bestBid < s.paperDown.entryPrice) {
-        this.applyPaperAction({ kind: 'SellDown', reason: 'flush_loser' });
-      }
+    if (bestMainBid >= sellMainLimit) {
+      this.applyPaperAction({ kind: 'SellPair', reason: 'profit' });
+    } else if (bestMainBid <= emergencyMain) {
+      this.applyPaperAction({ kind: 'SellPair', reason: 'emergency' });
     }
   }
 
   broadcastStrategyState(): void {
+    const p = this.state.paperPair;
     this.broadcast({
       type: 'strategy',
       ts: Date.now() / 1000,
@@ -475,17 +490,20 @@ export class BotEngine {
         latency_ms: STRAT_LATENCY_MS,
         balance: this.state.paperBalance,
         realized_pnl: this.state.paperRealizedPnl,
-        has_paper_up:   this.state.paperUp   !== null,
-        has_paper_down: this.state.paperDown !== null,
-        paper_up_entry_price:   this.state.paperUp?.entryPrice   ?? null,
-        paper_down_entry_price: this.state.paperDown?.entryPrice ?? null,
+        paper_pair: p === null ? null : {
+          main_side: p.mainSide,
+          main_entry_price: p.mainEntryPrice,
+          opp_entry_price: p.oppEntryPrice,
+          size_shares: p.sizeShares,
+          entry_ts: p.entryTs,
+          trigger: p.trigger,
+        },
       },
     });
   }
 
   applyPaperAction(a: Action): void {
-    // Warmup gate: block every trade path (entries from the strategy worker
-    // AND exits from checkPaperExits) for the first WARMUP_SECONDS after
+    // Warmup gate: block every trade path for the first WARMUP_SECONDS after
     // start. Skipped when startedAt is 0 (engine never started, e.g. unit
     // tests that drive applyPaperAction directly).
     if (this.startedAt > 0 && this.uptimeSeconds < BotEngine.WARMUP_SECONDS) {
@@ -499,60 +517,31 @@ export class BotEngine {
       return;
     }
 
-    // Reversal exit: if a new entry signal arrives on the opposite side of a
-    // held position, close the held side first. The contrary entry signal is
-    // by definition the strategy saying "the trend reversed against you" —
-    // continuing to hold the losing side would just deepen the loss. Dispatched
-    // recursively so it picks up the same latency simulation and inFlight
-    // dedupe; SellUp/SellDown skip the balance gate, so the recursion is safe.
-    if (STRAT_REVERSE_EXIT) {
-      if (a.kind === 'BuyUp' && this.state.paperDown !== null) {
-        this.applyPaperAction({ kind: 'SellDown', reason: 'reversal' });
-      } else if (a.kind === 'BuyDown' && this.state.paperUp !== null) {
-        this.applyPaperAction({ kind: 'SellUp', reason: 'reversal' });
-      }
-    }
+    // Single-pair invariant: at most one BuyPair OR SellPair in flight.
+    if (this.inFlight.has('pair')) return;
 
-    const side: 'up' | 'down' =
-      (a.kind === 'BuyUp' || a.kind === 'SellUp') ? 'up' : 'down';
-    if (this.inFlight.has(side)) return;
-    if (a.kind === 'BuyUp' || a.kind === 'BuyDown') {
-      // Loss cooldown: block new entries for STRAT_LOSS_COOLDOWN_S after any
-      // losing exit. Mitigates whipsaw cascades where a reversal loss is
-      // immediately followed by a contrary entry that also reverses. Sells
-      // are NEVER blocked — we always allow exits.
-      if (STRAT_CFG.lossCooldownS > 0 && this.lastLossAt > 0) {
-        const sinceLoss = (Date.now() / 1000) - this.lastLossAt;
-        if (sinceLoss < STRAT_CFG.lossCooldownS) {
-          this.log('strategy',
-            `Paper ${a.kind} skipped: loss cooldown ` +
-            `(${sinceLoss.toFixed(0)}s / ${STRAT_CFG.lossCooldownS.toFixed(0)}s) [${a.trigger}]`,
-            'warn');
-          return;
-        }
-      }
-
-      // Worst-case fee bound: shares × rate × p × (1-p) = STRAT_SIZE_USD × rate × (1-p)
-      // is maximized at p→0 → STRAT_SIZE_USD × rate. Gate uses this upper bound
-      // so we never end up debiting more than we have.
-      const maxEntryCost = STRAT_SIZE_USD * (1 + STRAT_FEE_RATE);
+    if (a.kind === 'BuyPair') {
+      // Worst-case bound: two legs at STRAT_SIZE_USD notional each + fees.
+      // takerFee = shares × rate × p × (1−p) ≤ shares × rate × 0.25 ≤
+      // (size/p) × rate × 0.25, which is capped by size × rate at p=0.5.
+      // Use 2 × size × (1 + rate) as a conservative bound.
+      const maxEntryCost = STRAT_SIZE_USD * 2 * (1 + STRAT_FEE_RATE);
       if (this.state.paperBalance < maxEntryCost) {
-        const tag = a.trigger;
         this.log('strategy',
-          `Paper ${a.kind} skipped: balance $${this.state.paperBalance.toFixed(2)} < ` +
-          `entry+fee $${maxEntryCost.toFixed(2)} [${tag}]`,
+          `Paper BuyPair skipped: balance $${this.state.paperBalance.toFixed(2)} < ` +
+          `bound $${maxEntryCost.toFixed(2)} [${a.trigger}]`,
           'warn');
         return;
       }
     }
-    // this.logSignal(a);
-    this.inFlight.set(side, a);
+
+    this.inFlight.set('pair', a);
     setTimeout(() => {
       try {
         if (this.stopped) return;
         this.doPaperFill(a);
       } finally {
-        this.inFlight.delete(side);
+        this.inFlight.delete('pair');
       }
     }, STRAT_LATENCY_MS);
   }
@@ -571,172 +560,131 @@ export class BotEngine {
     const minKey = (m: Map<number, number>) => {
       let r = Infinity; for (const k of m.keys()) if (k < r) r = k; return r;
     };
-    const maxKey = (m: Map<number, number>) => {
-      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
-    };
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-    if (a.kind === 'BuyUp') {
-      if (this.state.upAsks.size === 0) {
+    if (a.kind === 'BuyPair') {
+      const mainAsks = a.mainSide === 'up' ? this.state.upAsks : this.state.downAsks;
+      if (mainAsks.size === 0) {
         this.log('strategy',
-          `Paper BUY UP rejected: no UP asks (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
+          `Paper BuyPair rejected: no ${a.mainSide.toUpperCase()} asks ` +
+          `(${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
           'warn');
         return;
       }
-      const bestAsk = minKey(this.state.upAsks);
-      // Re-check max-entry-price at fill time. The strategy gated on this when
-      // the signal fired, but the book can move during the latency window.
-      // Real-life equivalent: a limit price on the buy order.
-      if (bestAsk > STRAT_CFG.maxEntryPrice) {
+      const bestAskMain = minKey(mainAsks);
+      if (bestAskMain > STRAT_CFG.maxEntryPrice) {
         this.log('strategy',
-          `Paper BUY UP rejected: ask drifted to ${bestAsk.toFixed(4)} > ` +
+          `Paper BuyPair rejected: ${a.mainSide.toUpperCase()} ask drifted to ${bestAskMain.toFixed(4)} > ` +
           `max ${STRAT_CFG.maxEntryPrice.toFixed(2)} during latency [${a.trigger}]`,
           'warn');
         return;
       }
-      const sizeShares = STRAT_SIZE_USD / bestAsk;
-      const fee = this.takerFee(sizeShares, bestAsk);
-      this.state.paperUp = {
-        side: 'up', entryPrice: bestAsk, sizeShares,
-        entryTs: now, trigger: a.trigger,
+      const mainEntryPrice = bestAskMain;
+      const sizeShares     = STRAT_SIZE_USD / mainEntryPrice;
+      const mainFee        = this.takerFee(sizeShares, mainEntryPrice);
+
+      // Opp leg starts pending. The book hasn't reacted to our main entry yet,
+      // so opp best-ask is still near its natural inverse and a limit at
+      // 99 − main − offset cents will never fill on this tick. tryFillPendingOpp
+      // (called from flushOrderBook on every book update) handles the fill once
+      // the market moves and opp ask drops to ≤ oppLimit.
+      this.state.paperBalance -= (STRAT_SIZE_USD + mainFee);
+      this.state.paperPair = {
+        mainSide: a.mainSide, mainEntryPrice, oppEntryPrice: null,
+        sizeShares, entryTs: now, trigger: a.trigger,
       };
-      this.state.paperBalance -= (STRAT_SIZE_USD + fee);
       this.log('strategy',
-        `Paper BUY UP @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
-        `($${STRAT_SIZE_USD.toFixed(2)} + fee $${fee.toFixed(4)}) [${a.trigger}] ` +
-        `bal $${this.state.paperBalance.toFixed(2)}`);
+        `Paper BuyPair main ${a.mainSide.toUpperCase()} @ ${mainEntryPrice.toFixed(4)} ` +
+        `size ${sizeShares.toFixed(2)}sh fee $${mainFee.toFixed(4)} (opp pending) ` +
+        `[${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;
     }
 
-    if (a.kind === 'BuyDown') {
-      if (this.state.downAsks.size === 0) {
-        this.log('strategy',
-          `Paper BUY DOWN rejected: no DOWN asks (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
-          'warn');
-        return;
-      }
-      const bestAsk = minKey(this.state.downAsks);
-      if (bestAsk > STRAT_CFG.maxEntryPrice) {
-        this.log('strategy',
-          `Paper BUY DOWN rejected: ask drifted to ${bestAsk.toFixed(4)} > ` +
-          `max ${STRAT_CFG.maxEntryPrice.toFixed(2)} during latency [${a.trigger}]`,
-          'warn');
-        return;
-      }
-      const sizeShares = STRAT_SIZE_USD / bestAsk;
-      const fee = this.takerFee(sizeShares, bestAsk);
-      this.state.paperDown = {
-        side: 'down', entryPrice: bestAsk, sizeShares,
-        entryTs: now, trigger: a.trigger,
-      };
-      this.state.paperBalance -= (STRAT_SIZE_USD + fee);
-      this.log('strategy',
-        `Paper BUY DOWN @ ${bestAsk.toFixed(4)} size ${sizeShares.toFixed(2)}sh ` +
-        `($${STRAT_SIZE_USD.toFixed(2)} + fee $${fee.toFixed(4)}) [${a.trigger}] ` +
-        `bal $${this.state.paperBalance.toFixed(2)}`);
-      this.broadcastStrategyState();
-      return;
-    }
+    if (a.kind === 'SellPair') {
+      const p = this.state.paperPair;
+      if (p === null) return;
 
-    if (a.kind === 'SellUp') {
-      const pos = this.state.paperUp;
-      if (pos === null) return;
-      if (this.state.upBids.size === 0) {
-        if (a.reason === 'resolution') {
-          // Old market has resolved with no bid liquidity. Clear the position
-          // so it doesn't leak into the next 5-min window and get sold into a
-          // different market's order book. Cost basis becomes a realized loss
-          // (we paid for shares we couldn't sell).
-          const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
-          const loss = -(STRAT_SIZE_USD + buyFee);
-          this.state.paperRealizedPnl += loss;
-          this.state.paperUp = null;
-          this.lastLossAt = now;
-          const cum = this.state.paperRealizedPnl;
-          const cumSign = cum >= 0 ? '+' : '';
-          this.log('strategy',
-            `Paper SELL UP write-off (no bids at resolution) size ${pos.sizeShares.toFixed(2)}sh ` +
-            `PnL $${loss.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`,
-            'warn');
-          this.broadcastStrategyState();
-          return;
-        }
-        // take_profit / flush_loser: keep the position; checkPaperExits will
-        // retry on the next book update.
+      if (a.reason === 'resolution') {
+        const ref = this.state.chainlinkPrice > 0 ? this.state.chainlinkPrice : this.state.btcPrice;
+        const upWon  = ref > this.state.targetPrice;
+        const mainWon = (p.mainSide === 'up') === upWon;
+        const oppHeld = p.oppEntryPrice !== null;
+        const oppWon  = oppHeld && !mainWon;
+
+        const mainPayout = mainWon ? p.sizeShares : 0;
+        const oppPayout  = oppWon  ? p.sizeShares : 0;
+        const proceeds   = mainPayout + oppPayout;
+
+        const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
+        const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
+        const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
+        const totalCost  = STRAT_SIZE_USD + buyMainFee + buyOppCost + buyOppFee;
+        const pnl = proceeds - totalCost;
+
+        this.state.paperBalance     += proceeds;
+        this.state.paperRealizedPnl += pnl;
+        this.state.paperPair = null;
+        const sign = pnl >= 0 ? '+' : '';
+        const cum = this.state.paperRealizedPnl;
+        const cumSign = cum >= 0 ? '+' : '';
         this.log('strategy',
-          `Paper SELL UP rejected: no UP bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
-          'warn');
+          `Paper SellPair [resolution] main ${p.mainSide.toUpperCase()} ${mainWon ? 'WON' : 'LOST'} ` +
+          `(ref ${ref.toFixed(2)} vs target ${this.state.targetPrice.toFixed(2)}) ` +
+          `proceeds $${proceeds.toFixed(2)} cost $${totalCost.toFixed(2)} ` +
+          `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
+          `bal $${this.state.paperBalance.toFixed(2)}`);
+        this.broadcastStrategyState();
         return;
       }
-      const bestBid = maxKey(this.state.upBids);
-      const gross = bestBid * pos.sizeShares;
-      const sellFee = this.takerFee(pos.sizeShares, bestBid);
-      const netProceeds = gross - sellFee;
-      // Recompute the buy-side fee (already debited at entry) so the realized
-      // PnL number tells the truth about round-trip economics.
-      const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
-      const pnl = netProceeds - STRAT_SIZE_USD - buyFee;
-      this.state.paperBalance += netProceeds;
+
+      let mainSellPrice: number;
+      let oppSellPrice:  number;
+
+      if (a.reason === 'profit') {
+        mainSellPrice = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
+        const sellMainCents = mainSellPrice * 100;
+        const inverseCents  = 100 - sellMainCents;
+        const sellOppCents  = inverseCents < STRAT_CFG.hedgeOppFloorTrigger
+          ? STRAT_CFG.hedgeOppFloor
+          : 100 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeDeltaOpp;
+        oppSellPrice = clamp(sellOppCents, 1, 99) / 100;
+      } else {
+        // emergency
+        mainSellPrice = STRAT_CFG.hedgeEmergencyMain / 100;
+        oppSellPrice  = STRAT_CFG.hedgeEmergencyOpp  / 100;
+      }
+
+      const mainGross = p.sizeShares * mainSellPrice;
+      const mainFee   = this.takerFee(p.sizeShares, mainSellPrice);
+      let oppGross = 0, oppFee = 0;
+      const oppHeld = p.oppEntryPrice !== null;
+      if (oppHeld) {
+        oppGross = p.sizeShares * oppSellPrice;
+        oppFee   = this.takerFee(p.sizeShares, oppSellPrice);
+      }
+      const proceeds = mainGross - mainFee + oppGross - oppFee;
+
+      const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
+      const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
+      const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
+      const totalCost  = STRAT_SIZE_USD + buyMainFee + buyOppCost + buyOppFee;
+      const pnl = proceeds - totalCost;
+
+      this.state.paperBalance     += proceeds;
       this.state.paperRealizedPnl += pnl;
-      this.state.paperUp = null;
-      if (pnl < 0) this.lastLossAt = now;
+      this.state.paperPair = null;
       const sign = pnl >= 0 ? '+' : '';
       const cum = this.state.paperRealizedPnl;
       const cumSign = cum >= 0 ? '+' : '';
+      const oppLogPart = oppHeld
+        ? `+ opp @ ${oppSellPrice.toFixed(4)} fee $${oppFee.toFixed(4)}`
+        : '(no opp)';
       this.log('strategy',
-        `Paper SELL UP @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
-        `[${a.reason}] gross $${gross.toFixed(2)} fee $${sellFee.toFixed(4)} ` +
-        `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
-        `bal $${this.state.paperBalance.toFixed(2)}`);
-      this.broadcastStrategyState();
-      return;
-    }
-
-    if (a.kind === 'SellDown') {
-      const pos = this.state.paperDown;
-      if (pos === null) return;
-      if (this.state.downBids.size === 0) {
-        if (a.reason === 'resolution') {
-          // Old market has resolved with no bid liquidity. Clear the position
-          // so it doesn't leak into the next 5-min window and get sold into a
-          // different market's order book. Cost basis becomes a realized loss.
-          const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
-          const loss = -(STRAT_SIZE_USD + buyFee);
-          this.state.paperRealizedPnl += loss;
-          this.state.paperDown = null;
-          this.lastLossAt = now;
-          const cum = this.state.paperRealizedPnl;
-          const cumSign = cum >= 0 ? '+' : '';
-          this.log('strategy',
-            `Paper SELL DOWN write-off (no bids at resolution) size ${pos.sizeShares.toFixed(2)}sh ` +
-            `PnL $${loss.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`,
-            'warn');
-          this.broadcastStrategyState();
-          return;
-        }
-        this.log('strategy',
-          `Paper SELL DOWN rejected: no DOWN bids (${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.reason}]`,
-          'warn');
-        return;
-      }
-      const bestBid = maxKey(this.state.downBids);
-      const gross = bestBid * pos.sizeShares;
-      const sellFee = this.takerFee(pos.sizeShares, bestBid);
-      const netProceeds = gross - sellFee;
-      const buyFee = this.takerFee(pos.sizeShares, pos.entryPrice);
-      const pnl = netProceeds - STRAT_SIZE_USD - buyFee;
-      this.state.paperBalance += netProceeds;
-      this.state.paperRealizedPnl += pnl;
-      this.state.paperDown = null;
-      if (pnl < 0) this.lastLossAt = now;
-      const sign = pnl >= 0 ? '+' : '';
-      const cum = this.state.paperRealizedPnl;
-      const cumSign = cum >= 0 ? '+' : '';
-      this.log('strategy',
-        `Paper SELL DOWN @ ${bestBid.toFixed(4)} size ${pos.sizeShares.toFixed(2)}sh ` +
-        `[${a.reason}] gross $${gross.toFixed(2)} fee $${sellFee.toFixed(4)} ` +
-        `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
-        `bal $${this.state.paperBalance.toFixed(2)}`);
+        `Paper SellPair [${a.reason}] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
+        `fee $${mainFee.toFixed(4)} ${oppLogPart} ` +
+        `proceeds $${proceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
+        `cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`);
       this.broadcastStrategyState();
       return;
     }
@@ -746,11 +694,8 @@ export class BotEngine {
     // Flush held paper positions at the current best bid (held-to-resolution
     // simulation). Sync — no latency wait — because by rotation time the
     // market has already resolved.
-    if (this.state.paperUp !== null) {
-      this.doPaperFill({ kind: 'SellUp', reason: 'resolution' });
-    }
-    if (this.state.paperDown !== null) {
-      this.doPaperFill({ kind: 'SellDown', reason: 'resolution' });
+    if (this.state.paperPair !== null) {
+      this.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
     }
 
     // No async mutex needed: JS event loop is single-threaded — the WS

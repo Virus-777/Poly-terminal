@@ -18,11 +18,15 @@ export async function workerStrategy(engine: BotEngine, signal: AbortSignal): Pr
     `target_gap_a=$${STRAT_CFG.targetGapA.toFixed(1)} ` +
     `target_gap_b=$${STRAT_CFG.targetGapB.toFixed(1)} ` +
     `sustain=${STRAT_CFG.bSustainSeconds.toFixed(0)}s ` +
-    `tp=${STRAT_CFG.takeProfit.toFixed(2)} ` +
-    `max_entry=${STRAT_CFG.maxEntryPrice.toFixed(2)} ` +
+    `entry_band=[${STRAT_CFG.minEntryPrice.toFixed(2)},${STRAT_CFG.maxEntryPrice.toFixed(2)}] ` +
     `min_t=${STRAT_CFG.minTimeToClose.toFixed(0)}s ` +
     `dead_zone=$${STRAT_CFG.deadZone.toFixed(1)} ` +
-    `flush=${STRAT_CFG.flushWindowS.toFixed(0)}s`,
+    `hedge_offset=${STRAT_CFG.hedgeOffset}c ` +
+    `delta_main=${STRAT_CFG.hedgeDeltaMain}c ` +
+    `delta_opp=${STRAT_CFG.hedgeDeltaOpp}c ` +
+    `emerg_main=${STRAT_CFG.hedgeEmergencyMain}c ` +
+    `emerg_opp=${STRAT_CFG.hedgeEmergencyOpp}c ` +
+    `opp_floor=${STRAT_CFG.hedgeOppFloor}c@${STRAT_CFG.hedgeOppFloorTrigger}c`,
   );
   engine.broadcastStrategyState();
 

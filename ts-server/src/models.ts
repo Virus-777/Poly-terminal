@@ -31,9 +31,10 @@ export type OpenOrder = {
   createdAt: string;
 };
 
-export type PaperPosition = {
-  side: 'up' | 'down';
-  entryPrice: number;
+export type PaperPair = {
+  mainSide: 'up' | 'down';
+  mainEntryPrice: number;
+  oppEntryPrice: number | null;
   sizeShares: number;
   entryTs: number;
   trigger: 'strat_a' | 'strat_b';

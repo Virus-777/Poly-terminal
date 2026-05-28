@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useStore } from './store';
 import PriceBar from './components/PriceBar';
 import PriceChart from './components/PriceChart';
+import PnlChart from './components/PnlChart';
 import MarketPanel from './components/MarketPanel';
 import OrderBook from './components/OrderBook';
 import PositionsTable from './components/PositionsTable';
@@ -38,8 +39,13 @@ export default function App() {
 
       <div className="grid grid-cols-[1fr_360px] overflow-hidden">
         <div>
-          <div className="h-[26rem] border-r border-border overflow-hidden p-2">
-            <PriceChart />
+          <div className="grid grid-cols-[1030px_520px] h-[26rem] border-r border-border overflow-hidden">
+            <div className="border-r border-border px-1">
+              <PriceChart />
+            </div>
+            <div className="pl-1">
+              <PnlChart />
+            </div>
           </div>
           <div className="h-60 grid grid-cols-[1fr_1fr] border-t border-border">
             <div className="p-3 border-r border-border overflow-hidden">
