@@ -38,6 +38,16 @@ export type PaperPair = {
   sizeShares: number;
   entryTs: number;
   trigger: 'strat_a' | 'strat_b';
+  // Half-closed state after an emergency exit on main: the main leg has been
+  // sold (cash credited via mainExit.proceeds) and the opp leg is now being
+  // unwound as a resting limit sell at mainExit.oppSellLimit. Null while the
+  // pair is fully open or fully closed.
+  mainExit: {
+    sellPrice:    number;
+    proceeds:     number;
+    oppSellLimit: number;
+    ts:           number;
+  } | null;
 };
 
 // ── Computed helpers (mirror Python @property pnl / pnl_pct) ─────────────────

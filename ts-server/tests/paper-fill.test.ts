@@ -20,6 +20,7 @@ function existingPair(opts: {
   mainEntryPrice: number;
   oppEntryPrice: number | null;
   sizeShares: number;
+  mainExit?: PaperPair['mainExit'];
 }): PaperPair {
   return {
     mainSide: opts.mainSide,
@@ -28,6 +29,7 @@ function existingPair(opts: {
     sizeShares: opts.sizeShares,
     entryTs: 1_000_000_000 - 30,
     trigger: 'strat_a',
+    mainExit: opts.mainExit ?? null,
   };
 }
 
@@ -241,22 +243,29 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
   let eng: BotEngine;
   beforeEach(() => { eng = new BotEngine(); });
 
-  it('worked example: entry @ 0.50/0.46, emergency sells main @ 0.51, opp @ 0.57', () => {
+  // emergencyMain defaults to 52¢ → 0.52 (env STRAT_HEDGE_EMERGENCY_MAIN)
+  it('emergency half-closes the pair: main sold @ 0.52, opp pending sell @ 0.57', () => {
     // Entry: sizeShares=10, totalCost=9.94888
     eng.state.paperPair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
-    expect(eng.state.paperPair).toBeNull();
-    // mainGross 10*0.51=5.1;  mainFee 10*0.07*0.51*0.49=0.174930
-    // oppGross  10*0.57=5.7;  oppFee  10*0.07*0.57*0.43=0.171534
-    // proceeds  = 5.1−0.174930+5.7−0.171534 = 10.453536
-    // pnl       = 10.453536 − 9.94888 = 0.504656
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(0.5046, 4);
+    // Pair stays open (half-closed) — opp must still be unwound.
+    expect(eng.state.paperPair).not.toBeNull();
+    const p = eng.state.paperPair!;
+    expect(p.mainExit).not.toBeNull();
+    expect(p.mainExit!.sellPrice).toBeCloseTo(0.52, 6);
+    expect(p.mainExit!.oppSellLimit).toBeCloseTo(0.57, 6);
+    // mainGross 10*0.52=5.20; mainFee 10*0.07*0.52*0.48=0.17472
+    // mainProceeds = 5.02528; balance = (50 − 9.94888) + 5.02528
+    expect(p.mainExit!.proceeds).toBeCloseTo(5.02528, 4);
+    expect(eng.state.paperBalance).toBeCloseTo((50 - 9.94888) + 5.02528, 4);
+    // No realized PnL yet — opp not closed.
+    expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
-  it('emergency with no opp leg: main fills at 0.51', () => {
+  it('emergency with no opp leg: closes pair fully and books PnL on main only', () => {
     eng.state.paperPair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
@@ -264,9 +273,9 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
     eng.state.paperBalance = 50 - 5.175;
     eng.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
     expect(eng.state.paperPair).toBeNull();
-    // mainGross 5.1 − mainFee 0.174930 = 4.925070
-    // pnl = 4.925070 − 5.175 = −0.24993
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(-0.24993, 4);
+    // mainGross 5.20 − mainFee 0.17472 = 5.02528
+    // pnl = 5.02528 − 5.175 = −0.14972
+    expect(eng.state.paperRealizedPnl).toBeCloseTo(-0.14972, 4);
   });
 });
 
@@ -420,7 +429,7 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
-  it('emergency exit fires when main bid <= emergencyMain (0.51)', () => {
+  it('emergency exit half-closes pair on main bid <= 0.52; opp polls then closes pair at 0.57', () => {
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperPair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
@@ -428,8 +437,31 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.upBids = new Map([[0.51, 100]]);
     trigger();
+    // After emergency: pair is half-closed (main sold, opp pending).
+    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.paperPair!.mainExit).not.toBeNull();
+    expect(eng.state.paperRealizedPnl).toBe(0);
+
+    // Opp bid rises to the limit → next flush fills opp sell at 0.57 and closes the pair.
+    eng.state.downBids = new Map([[0.57, 100]]);
+    eng.markOrderBookDirty();
+    vi.advanceTimersByTime(100);
     expect(eng.state.paperPair).toBeNull();
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(0.5046, 4);
+    // totalProceeds ≈ 5.02528 + (10*0.57 − 10*0.07*0.57*0.43) ≈ 10.55374
+    // pnl           ≈ 10.55374 − 9.94888 ≈ 0.60486 (small float drift accepted)
+    expect(eng.state.paperRealizedPnl).toBeCloseTo(0.6048, 3);
+  });
+
+  it('emergency on a main-only pair (oppEntryPrice=null) closes immediately', () => {
+    setMarket(eng, 1_000_000_000 + 200);
+    eng.state.paperPair = existingPair({
+      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
+    });
+    eng.state.paperBalance = 50 - 5.175;
+    eng.state.upBids = new Map([[0.51, 100]]);
+    trigger();
+    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.paperRealizedPnl).toBeCloseTo(-0.14972, 4);
   });
 
   it('no-op zone: bid between 0.51 and 0.64 → hold', () => {

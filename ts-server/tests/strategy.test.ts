@@ -65,6 +65,7 @@ function pair(mainSide: 'up' | 'down'): PaperPair {
   return {
     mainSide, mainEntryPrice: 0.50, oppEntryPrice: 0.45,
     sizeShares: 10, entryTs: 999_999, trigger: 'strat_a',
+    mainExit: null,
   };
 }
 
