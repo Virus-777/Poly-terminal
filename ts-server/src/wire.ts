@@ -54,6 +54,15 @@ export type WirePaperPair = {
   size_shares: number;
   entry_ts: number;
   trigger: 'strat_a' | 'strat_b';
+  // Set when main has been emergency-sold and the pair is half-closed. The
+  // frontend uses this to render "sold X → hold Y" instead of "hold X + Y".
+  main_exit: {
+    sell_price:    number;
+    proceeds:      number;
+    opp_buy_limit: number | null;
+    opp_sell_limit: number;
+    ts:            number;
+  } | null;
 };
 
 export type WireStrategy = {
@@ -105,7 +114,20 @@ export type WireEvent =
   | { type: 'orders';    ts: number; data: { orders: WireOpenOrder[] } }
   | { type: 'log';       ts: number; data: WireLogEntry }
   | { type: 'strategy';  ts: number; data: WireStrategy }
+  | { type: 'trade';     ts: number; data: WireTrade }
   | { type: 'shutdown';  ts: number; data: Record<string, never> };
+
+// Per-fill trade marker emitted by the engine at each buy/sell. The frontend
+// renders these as point markers on the share-price chart. Distinct from
+// `log` (human-readable) and `strategy` (paper-pair state snapshot).
+export type WireTrade = {
+  side:  'up' | 'down';        // which series the marker belongs on
+  kind:  'buy' | 'sell';
+  price: number;                // fill price in 0..1
+  label: string;                // short tag for the marker — 'main', 'opp',
+                                // 'emergency', 'profit', 'recovery-buy',
+                                // 'recovery-sell', 'resolution'
+};
 
 // ── Serializers ─────────────────────────────────────────────────────────────
 export function toWireMarket(m: BtcMarket): WireMarket {

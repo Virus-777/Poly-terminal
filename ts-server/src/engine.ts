@@ -19,6 +19,7 @@ import { makeDeferred, type Deferred } from './util/deferred.js';
 import {
   toWireMarket, toWirePosition, toWireOpenOrder, mapToObj, mapToEntries,
   type WireEvent, type WireLogEntry, type WireEngineState, type WireStrategy,
+  type WireTrade,
 } from './wire.js';
 
 // ── EngineState ──────────────────────────────────────────────────────────────
@@ -244,6 +245,13 @@ export class BotEngine {
         size_shares: s.paperPair.sizeShares,
         entry_ts: s.paperPair.entryTs,
         trigger: s.paperPair.trigger,
+        main_exit: s.paperPair.mainExit === null ? null : {
+          sell_price:     s.paperPair.mainExit.sellPrice,
+          proceeds:       s.paperPair.mainExit.proceeds,
+          opp_buy_limit:  s.paperPair.mainExit.oppBuyLimit,
+          opp_sell_limit: s.paperPair.mainExit.oppSellLimit,
+          ts:             s.paperPair.mainExit.ts,
+        },
       },
     };
     return {
@@ -433,8 +441,18 @@ export class BotEngine {
     };
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-    const oppLimitCents = 99 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeOffset;
-    const oppLimit      = clamp(oppLimitCents, 1, 99) / 100;
+    // Pick the active opp-buy limit. Before emergency: cheap entry-time limit
+    // derived from hedgeOffset. After emergency (recovery): mainExit.oppBuyLimit.
+    let oppLimit: number;
+    let isRecovery = false;
+    if (p.mainExit !== null) {
+      if (p.mainExit.oppBuyLimit === null) return;   // opp was already bought; nothing to do
+      oppLimit  = p.mainExit.oppBuyLimit;
+      isRecovery = true;
+    } else {
+      const oppLimitCents = 99 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeOffset;
+      oppLimit = clamp(oppLimitCents, 1, 99) / 100;
+    }
 
     const bestAskOpp = minKey(oppAsks);
     if (bestAskOpp > oppLimit) return;
@@ -444,12 +462,22 @@ export class BotEngine {
     this.state.paperBalance -= (oppCost + oppFee);
     this.state.paperPair = { ...p, oppEntryPrice: oppLimit };
 
-    const heldFor = (Date.now() / 1000) - p.entryTs;
-    const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
-    this.log('strategy',
-      `Paper BuyPair opp leg filled ${oppSide} @ ${oppLimit.toFixed(4)} ` +
-      `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
-      `(${heldFor.toFixed(1)}s after main entry) bal $${this.state.paperBalance.toFixed(2)}`);
+    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+    const oppSideUpper = oppSide.toUpperCase();
+    if (isRecovery) {
+      const heldFor = (Date.now() / 1000) - (p.mainExit as NonNullable<typeof p.mainExit>).ts;
+      this.log('strategy',
+        `Paper opp recovery buy ${oppSideUpper} @ ${oppLimit.toFixed(4)} ` +
+        `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
+        `(${heldFor.toFixed(1)}s after main emergency) bal $${this.state.paperBalance.toFixed(2)}`);
+    } else {
+      const heldFor = (Date.now() / 1000) - p.entryTs;
+      this.log('strategy',
+        `Paper BuyPair opp leg filled ${oppSideUpper} @ ${oppLimit.toFixed(4)} ` +
+        `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
+        `(${heldFor.toFixed(1)}s after main entry) bal $${this.state.paperBalance.toFixed(2)}`);
+    }
+    this.broadcastTrade(oppSide, 'buy', oppLimit, isRecovery ? 'recovery-buy' : 'opp');
     this.broadcastStrategyState();
   }
 
@@ -495,15 +523,16 @@ export class BotEngine {
     this.state.paperPair = null;
 
     const heldFor = (Date.now() / 1000) - p.mainExit.ts;
-    const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
+    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
     const sign = pnl >= 0 ? '+' : '';
     const cum = this.state.paperRealizedPnl;
     const cumSign = cum >= 0 ? '+' : '';
     this.log('strategy',
-      `Paper opp leg sold ${oppSide} @ ${sellLimit.toFixed(4)} ` +
+      `Paper opp leg sold ${oppSide.toUpperCase()} @ ${sellLimit.toFixed(4)} ` +
       `(${heldFor.toFixed(1)}s after main emergency) fee $${oppFee.toFixed(4)} ` +
       `pair PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
       `bal $${this.state.paperBalance.toFixed(2)}`);
+    this.broadcastTrade(oppSide, 'sell', sellLimit, 'opp-exit');
     this.broadcastStrategyState();
   }
 
@@ -558,9 +587,26 @@ export class BotEngine {
           size_shares: p.sizeShares,
           entry_ts: p.entryTs,
           trigger: p.trigger,
+          main_exit: p.mainExit === null ? null : {
+            sell_price:     p.mainExit.sellPrice,
+            proceeds:       p.mainExit.proceeds,
+            opp_buy_limit:  p.mainExit.oppBuyLimit,
+            opp_sell_limit: p.mainExit.oppSellLimit,
+            ts:             p.mainExit.ts,
+          },
         },
       },
     });
+  }
+
+  /**
+   * Per-fill trade marker. Distinct from `log` and `strategy` events: this is
+   * a point-in-time record of one leg's fill (or settlement payout) and gets
+   * rendered as a chart marker on the frontend.
+   */
+  private broadcastTrade(side: 'up' | 'down', kind: 'buy' | 'sell', price: number, label: string): void {
+    const t: WireTrade = { side, kind, price, label };
+    this.broadcast({ type: 'trade', ts: Date.now() / 1000, data: t });
   }
 
   applyPaperAction(a: Action): void {
@@ -659,6 +705,7 @@ export class BotEngine {
         `Paper BuyPair main ${a.mainSide.toUpperCase()} @ ${mainEntryPrice.toFixed(4)} ` +
         `size ${sizeShares.toFixed(2)}sh fee $${mainFee.toFixed(4)} (opp pending) ` +
         `[${a.trigger}] bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastTrade(a.mainSide, 'buy', mainEntryPrice, 'main');
       this.broadcastStrategyState();
       return;
     }
@@ -701,61 +748,80 @@ export class BotEngine {
           `proceeds $${totalProceeds.toFixed(2)} cost $${totalCost.toFixed(2)} ` +
           `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
           `bal $${this.state.paperBalance.toFixed(2)}`);
+        // Settlement markers for each leg still held at resolution. Main only
+        // gets a marker if it wasn't already emergency-sold (halfClosed=false).
+        if (!halfClosed) {
+          this.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
+        }
+        if (oppHeld) {
+          const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+          this.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
+        }
         this.broadcastStrategyState();
         return;
       }
 
       if (a.reason === 'emergency') {
-        // Sell main immediately at the emergency limit. Opp leg becomes a
-        // resting limit sell at hedgeEmergencyOpp — tryFillPendingOppSell
-        // (called from flushOrderBook) closes the pair when the opp bid
-        // crosses it. If opp was never filled on entry (oppEntryPrice=null),
-        // there's nothing to unwind — close the pair fully now.
+        // Sell main immediately at the emergency limit. Two sub-cases for the
+        // opp leg:
+        //   1) Opp was already bought at entry-time oppLimit: half-close the
+        //      pair, set an opp-sell limit at hedgeEmergencyOpp (0.57). The
+        //      opp leg unwinds via tryFillPendingOppSell.
+        //   2) Opp was never bought (entry-time limit at oppLimit never crossed):
+        //      enter "recovery" — half-close the pair with both an opp-buy
+        //      limit at hedgeRecoveryOppBuy (0.47) AND an opp-sell limit at
+        //      hedgeRecoveryOppSell (0.52). tryFillPendingOpp will buy the
+        //      recovery opp if the book crosses, then tryFillPendingOppSell
+        //      will sell it.
         const mainSellPrice = STRAT_CFG.hedgeEmergencyMain / 100;
         const mainGross     = p.sizeShares * mainSellPrice;
         const mainFee       = this.takerFee(p.sizeShares, mainSellPrice);
         const mainProceeds  = mainGross - mainFee;
 
         const oppHeld = p.oppEntryPrice !== null;
-        if (!oppHeld) {
-          // Main-only pair: close immediately.
-          const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
-          const totalCost  = STRAT_SIZE_USD + buyMainFee;
-          const pnl        = mainProceeds - totalCost;
-          this.state.paperBalance     += mainProceeds;
-          this.state.paperRealizedPnl += pnl;
-          this.state.paperPair = null;
-          const sign = pnl >= 0 ? '+' : '';
-          const cum = this.state.paperRealizedPnl;
-          const cumSign = cum >= 0 ? '+' : '';
+        this.state.paperBalance += mainProceeds;
+
+        const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
+        if (oppHeld) {
+          // Case 1: already-held opp → standard half-close.
+          const oppSellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
+          this.state.paperPair = {
+            ...p,
+            mainExit: {
+              sellPrice:    mainSellPrice,
+              proceeds:     mainProceeds,
+              oppBuyLimit:  null,
+              oppSellLimit,
+              ts:           now,
+            },
+          };
           this.log('strategy',
             `Paper SellPair [emergency] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-            `fee $${mainFee.toFixed(4)} (no opp) ` +
-            `proceeds $${mainProceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
-            `cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`);
-          this.broadcastStrategyState();
-          return;
+            `fee $${mainFee.toFixed(4)} proceeds $${mainProceeds.toFixed(2)} — ` +
+            `opp ${oppSide} pending sell @ ${oppSellLimit.toFixed(4)} ` +
+            `bal $${this.state.paperBalance.toFixed(2)}`);
+        } else {
+          // Case 2: opp never bought → recovery. Set buy AND sell limits.
+          const oppBuyLimit  = STRAT_CFG.hedgeRecoveryOppBuy  / 100;
+          const oppSellLimit = STRAT_CFG.hedgeRecoveryOppSell / 100;
+          this.state.paperPair = {
+            ...p,
+            mainExit: {
+              sellPrice:    mainSellPrice,
+              proceeds:     mainProceeds,
+              oppBuyLimit,
+              oppSellLimit,
+              ts:           now,
+            },
+          };
+          this.log('strategy',
+            `Paper SellPair [emergency-recovery] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
+            `fee $${mainFee.toFixed(4)} proceeds $${mainProceeds.toFixed(2)} — ` +
+            `opp ${oppSide} pending buy @ ${oppBuyLimit.toFixed(4)} ` +
+            `then sell @ ${oppSellLimit.toFixed(4)} ` +
+            `bal $${this.state.paperBalance.toFixed(2)}`);
         }
-
-        // Opp is held: half-close the pair. Credit main proceeds now; opp
-        // unwinds via tryFillPendingOppSell.
-        const oppSellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
-        this.state.paperBalance += mainProceeds;
-        this.state.paperPair = {
-          ...p,
-          mainExit: {
-            sellPrice:    mainSellPrice,
-            proceeds:     mainProceeds,
-            oppSellLimit,
-            ts:           now,
-          },
-        };
-        const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
-        this.log('strategy',
-          `Paper SellPair [emergency] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-          `fee $${mainFee.toFixed(4)} proceeds $${mainProceeds.toFixed(2)} — ` +
-          `opp ${oppSide} pending sell @ ${oppSellLimit.toFixed(4)} ` +
-          `bal $${this.state.paperBalance.toFixed(2)}`);
+        this.broadcastTrade(p.mainSide, 'sell', mainSellPrice, 'emergency');
         this.broadcastStrategyState();
         return;
       }
@@ -799,6 +865,11 @@ export class BotEngine {
         `fee $${mainFee.toFixed(4)} ${oppLogPart} ` +
         `proceeds $${proceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
         `cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`);
+      this.broadcastTrade(p.mainSide, 'sell', mainSellPrice, 'profit');
+      if (oppHeld) {
+        const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+        this.broadcastTrade(oppSide, 'sell', oppSellPrice, 'profit-opp');
+      }
       this.broadcastStrategyState();
       return;
     }

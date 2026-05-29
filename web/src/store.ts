@@ -74,6 +74,13 @@ export interface Strategy {
     sizeShares: number;
     entryTs: number;
     trigger: 'strat_a' | 'strat_b';
+    mainExit: {
+      sellPrice:    number;
+      proceeds:     number;
+      oppBuyLimit:  number | null;
+      oppSellLimit: number;
+      ts:           number;
+    } | null;
   } | null;
 }
 
@@ -93,6 +100,15 @@ interface State {
   // Cumulative realized paper-PnL plotted over time. Seeded from snapshot,
   // appended on every `strategy` event where realizedPnl changes.
   pnlHistory:    [number, number][];
+  // Share-price history. Each point: [ts, upMid, downMid] where mid = (bid+ask)/2.
+  // Appended on every `orderbook` event when both sides have liquidity.
+  marketHistory: [number, number, number][];
+  // Timestamps of each `market` (rotation) event — used to draw dividers on
+  // the share-price chart at the 5-minute boundary.
+  marketRotations: number[];
+  // Per-fill buy/sell markers fed by the server's `trade` event. Each entry:
+  // ts, side ('up'|'down'), kind ('buy'|'sell'), price (0..1), label.
+  tradeEvents: { ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }[];
   serverTimeOffsetMs: number;
   reset:        () => void;
   connect:      () => void;
@@ -157,6 +173,30 @@ function orderFromWire(o: WireOpenOrder): OpenOrder {
   };
 }
 
+/**
+ * Compute mid-prices for UP and DOWN from the raw wire orderbook fields.
+ * Robust to one-sided books: if a side has no bid, use the ask alone (and
+ * vice versa). If a side has neither bid nor ask, fall back to `1 − other`
+ * (binary-market complement). Returns 0 for a side only when both that side
+ * and its complement are empty.
+ */
+export function computeMids(ob: {
+  up_buy: number; up_sell: number; down_buy: number; down_sell: number;
+}): { upMid: number; downMid: number } {
+  // Note: up_buy = best ask (price to BUY UP), up_sell = best bid (price to SELL UP).
+  const oneSide = (bid: number, ask: number): number => {
+    if (bid > 0 && ask > 0) return (bid + ask) / 2;
+    if (ask > 0) return ask;
+    if (bid > 0) return bid;
+    return 0;
+  };
+  let upMid   = oneSide(ob.up_sell,   ob.up_buy);
+  let downMid = oneSide(ob.down_sell, ob.down_buy);
+  if (upMid === 0   && downMid > 0) upMid   = 1 - downMid;
+  if (downMid === 0 && upMid > 0)   downMid = 1 - upMid;
+  return { upMid, downMid };
+}
+
 function dictPriceMapToPairs(d: { [k: string]: number }): [number, number][] {
   const out: [number, number][] = [];
   for (const k in d) out.push([Number(k), d[k]]);
@@ -214,6 +254,13 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
       sizeShares:     s.paper_pair.size_shares,
       entryTs:        s.paper_pair.entry_ts,
       trigger:        s.paper_pair.trigger,
+      mainExit: s.paper_pair.main_exit === null ? null : {
+        sellPrice:    s.paper_pair.main_exit.sell_price,
+        proceeds:     s.paper_pair.main_exit.proceeds,
+        oppBuyLimit:  s.paper_pair.main_exit.opp_buy_limit,
+        oppSellLimit: s.paper_pair.main_exit.opp_sell_limit,
+        ts:           s.paper_pair.main_exit.ts,
+      },
     },
   };
 }
@@ -233,6 +280,9 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     logs:          [],
     strategy:      { ...emptyStrategy },
     pnlHistory:    [],
+    marketHistory: [],
+    marketRotations: [],
+    tradeEvents: [],
     serverTimeOffsetMs: 0,
   };
 }
@@ -327,10 +377,28 @@ export function applyEvent(ev: WireEvent): void {
       return;
     }
     case 'market': {
-      set({ market: marketFromWire(ev.data) });
+      const cur = useStore.getState();
+      // Append a rotation marker only if it's a new slug.
+      const newSlug = ev.data.slug;
+      const rotations = cur.market?.slug === newSlug
+        ? cur.marketRotations
+        : [...cur.marketRotations, ev.ts];
+      set({ market: marketFromWire(ev.data), marketRotations: rotations });
       return;
     }
     case 'orderbook': {
+      // Append a market-history point whenever EITHER side has any liquidity.
+      // up_buy = best ask, up_sell = best bid; same for down. Compute mid
+      // robustly: use (bid+ask)/2 if both exist, else whichever single side
+      // is available, else fall back to the complement (UP+DOWN ≈ 1 in a
+      // binary market). Without this, one-sided books drop entire ticks.
+      const cur = useStore.getState();
+      const { upMid, downMid } = computeMids(ev.data);
+      let marketHistory = cur.marketHistory;
+      if (upMid > 0 || downMid > 0) {
+        marketHistory = [...cur.marketHistory, [ev.ts, upMid, downMid] as [number, number, number]];
+        if (marketHistory.length > 10000) marketHistory = marketHistory.slice(-10000);
+      }
       set({
         orderbook: {
           upBids:   ev.data.up_bids,
@@ -342,6 +410,7 @@ export function applyEvent(ev: WireEvent): void {
           downBuy:  ev.data.down_buy,
           downSell: ev.data.down_sell,
         },
+        marketHistory,
       });
       return;
     }
@@ -390,10 +459,31 @@ export function applyEvent(ev: WireEvent): void {
             sizeShares:     ev.data.paper_pair.size_shares,
             entryTs:        ev.data.paper_pair.entry_ts,
             trigger:        ev.data.paper_pair.trigger,
+            mainExit: ev.data.paper_pair.main_exit === null ? null : {
+              sellPrice:    ev.data.paper_pair.main_exit.sell_price,
+              proceeds:     ev.data.paper_pair.main_exit.proceeds,
+              oppBuyLimit:  ev.data.paper_pair.main_exit.opp_buy_limit,
+              oppSellLimit: ev.data.paper_pair.main_exit.opp_sell_limit,
+              ts:           ev.data.paper_pair.main_exit.ts,
+            },
           },
         },
         pnlHistory,
       });
+      return;
+    }
+    case 'trade': {
+      const cur = useStore.getState();
+      const next = [...cur.tradeEvents, {
+        ts:    ev.ts,
+        side:  ev.data.side,
+        kind:  ev.data.kind,
+        price: ev.data.price,
+        label: ev.data.label,
+      }];
+      // Cap to last 2000 trade markers — keeps marker rendering snappy.
+      while (next.length > 2000) next.shift();
+      set({ tradeEvents: next });
       return;
     }
     case 'shutdown': {

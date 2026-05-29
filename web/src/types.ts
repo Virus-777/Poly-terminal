@@ -68,6 +68,13 @@ export interface WireStrategy {
     size_shares: number;
     entry_ts: number;
     trigger: 'strat_a' | 'strat_b';
+    main_exit: {
+      sell_price:     number;
+      proceeds:       number;
+      opp_buy_limit:  number | null;
+      opp_sell_limit: number;
+      ts:             number;
+    } | null;
   } | null;
 }
 
@@ -76,6 +83,13 @@ export interface WireLogEntry {
   source:  string;
   level:   'info' | 'warn' | 'error' | 'debug';
   msg:     string;
+}
+
+export interface WireTrade {
+  side:  'up' | 'down';
+  kind:  'buy' | 'sell';
+  price: number;
+  label: string;
 }
 
 export interface WireSnapshot {
@@ -110,4 +124,5 @@ export type WireEvent =
   | { type: 'orders';      ts: number; data: { orders: WireOpenOrder[] } }
   | { type: 'log';         ts: number; data: WireLogEntry }
   | { type: 'strategy';    ts: number; data: WireStrategy }
+  | { type: 'trade';       ts: number; data: WireTrade }
   | { type: 'shutdown';    ts: number; data: Record<string, never> };

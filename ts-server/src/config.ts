@@ -81,6 +81,11 @@ export type StratCfg = {
   hedgeEmergencyOpp: number;
   hedgeOppFloor: number;
   hedgeOppFloorTrigger: number;
+  // Recovery prices used when emergency fires but the opp leg was never
+  // bought at entry. Limit-buy opp at recoveryOppBuy, then limit-sell opp
+  // at recoveryOppSell. Both in cents.
+  hedgeRecoveryOppBuy:  number;
+  hedgeRecoveryOppSell: number;
 };
 
 export const STRAT_CFG: StratCfg = {
@@ -100,4 +105,6 @@ export const STRAT_CFG: StratCfg = {
   hedgeEmergencyOpp:     num('STRAT_HEDGE_EMERGENCY_OPP',     57),
   hedgeOppFloor:         num('STRAT_HEDGE_OPP_FLOOR',         10),
   hedgeOppFloorTrigger:  num('STRAT_HEDGE_OPP_FLOOR_TRIGGER', 8),
+  hedgeRecoveryOppBuy:   num('STRAT_HEDGE_RECOVERY_OPP_BUY',  47),
+  hedgeRecoveryOppSell:  num('STRAT_HEDGE_RECOVERY_OPP_SELL', 52),
 };

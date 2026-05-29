@@ -3,6 +3,7 @@ import { useStore } from './store';
 import PriceBar from './components/PriceBar';
 import PriceChart from './components/PriceChart';
 import PnlChart from './components/PnlChart';
+import MarketChart from './components/MarketChart';
 import MarketPanel from './components/MarketPanel';
 import OrderBook from './components/OrderBook';
 import PositionsTable from './components/PositionsTable';
@@ -47,6 +48,9 @@ export default function App() {
               <PnlChart />
             </div>
           </div>
+          <div className="h-[16rem] border-t border-border border-r overflow-hidden px-1 py-1">
+            <MarketChart />
+          </div>
           <div className="h-60 grid grid-cols-[1fr_1fr] border-t border-border">
             <div className="p-3 border-r border-border overflow-hidden">
               <PositionsTable />
@@ -58,11 +62,11 @@ export default function App() {
         </div>
 
         <div className="flex flex-col overflow-y-auto">
+          <div className="h-[33rem] p-3 overflow-hidden">
+            <OrderBook />
+          </div>
           <div className="p-3 border-b border-border">
             <MarketPanel />
-          </div>
-          <div className="p-3 overflow-hidden">
-            <OrderBook />
           </div>
         </div>
       </div>

@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+  <!-- Background -->
+  <rect width="1200" height="760" fill="#0a0a0a"/>
+
+  <!-- Title -->
+  <text x="600" y="30" text-anchor="middle" fill="#fff" font-size="18" font-weight="700">
+    Direction-gated emergency — plan walkthrough
+  </text>
+  <text x="600" y="50" text-anchor="middle" fill="#888" font-size="12">
+    Loss #1 from today's log: DOWN @ 0.56, emergency at +11s, window closes with BTC well below target (DOWN wins)
+  </text>
+
+  <!-- =================== TOP PANEL: BTC − target =================== -->
+  <text x="40" y="90" fill="#9ca3af" font-size="12" font-weight="600">PANEL A — BTC price relative to target ($)</text>
+  <text x="40" y="106" fill="#666" font-size="11">the "thesis signal" — Strategy A DOWN bought because BTC was below target</text>
+
+  <!-- Plot area for Panel A: x 80..1140, y 120..280 (height 160)
+       BTC−target range: −250..+50 → 300 dollars span
+       y(d) = 280 − (d − (−250)) * 160/300  =  280 − (d+250) * 0.5333
+       So: d=  +50 → y=120
+           d=    0 → y=146.67
+           d= −250 → y=280 -->
+
+  <!-- Gridlines -->
+  <g stroke="#1f1f1f" stroke-width="1">
+    <line x1="80" y1="120" x2="1140" y2="120"/>     <!-- +50 -->
+    <line x1="80" y1="146.67" x2="1140" y2="146.67"/> <!-- 0  TARGET -->
+    <line x1="80" y1="173.33" x2="1140" y2="173.33"/> <!-- -50 -->
+    <line x1="80" y1="200" x2="1140" y2="200"/>     <!-- -100 -->
+    <line x1="80" y1="226.67" x2="1140" y2="226.67"/> <!-- -150 -->
+    <line x1="80" y1="253.33" x2="1140" y2="253.33"/> <!-- -200 -->
+    <line x1="80" y1="280" x2="1140" y2="280"/>     <!-- -250 -->
+  </g>
+
+  <!-- Y labels (Panel A) -->
+  <g fill="#888" text-anchor="end" font-size="11">
+    <text x="74" y="124">+$50</text>
+    <text x="74" y="150">target</text>
+    <text x="74" y="177">−$50</text>
+    <text x="74" y="204">−$100</text>
+    <text x="74" y="230">−$150</text>
+    <text x="74" y="257">−$200</text>
+    <text x="74" y="284">−$250</text>
+  </g>
+
+  <!-- Target line (heavier) -->
+  <line x1="80" y1="146.67" x2="1140" y2="146.67" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1148" y="150" fill="#fbbf24" font-size="11">TARGET</text>
+
+  <!-- "Direction-gate threshold" — small buffer above target (e.g. +$5) -->
+  <line x1="80" y1="144" x2="1140" y2="144" stroke="#22c55e" stroke-width="1" stroke-dasharray="2 3" opacity="0.7"/>
+  <text x="1148" y="142" fill="#22c55e" font-size="10">+buffer</text>
+
+  <!-- BTC curve. We approximate the trajectory based on the data we have:
+       - Window start (~01:45:30, displayed at x=80, t=0s in window): BTC near target
+       - Entry at +180s (01:48:33): BTC below target ~−$70 (DOWN @ 0.56 implies BTC noticeably below)
+       - +191s (01:48:44 emergency): BTC SPIKED briefly above target by ~+$15 (causing DOWN bid to drop to 0.52)
+       - After: BTC plunged back below target
+       - Close at +300s (01:50:39): BTC −$184 (final ref 73173 vs target 73357)
+
+       For the 0..300s timeline:
+       x(t) = 80 + (t/300)*1060
+       Key points (t in seconds since window open):
+       (0,    -10)
+       (60,   -25)
+       (120,  -55)
+       (180,  -70)   ← entry
+       (188,   -5)
+       (191,  +15)   ← BTC spike → emergency trigger on DOWN price
+       (200,  -10)
+       (240,  -90)
+       (280, -150)
+       (300, -184)   ← close
+       y mapping: y = 146.67 − d * 0.5333
+       (0,   146.67 − (-10)*0.5333  = 152.0)
+       (60,  146.67 −  -25*0.5333   = 160.0)
+       (120, 146.67 −  -55*0.5333   = 176.0)
+       (180, 146.67 −  -70*0.5333   = 184.0)
+       (188, 146.67 −   -5*0.5333   = 149.3)
+       (191, 146.67 −   15*0.5333   = 138.67)
+       (200, 146.67 −  -10*0.5333   = 152.0)
+       (240, 146.67 −  -90*0.5333   = 194.67)
+       (280, 146.67 − -150*0.5333   = 226.67)
+       (300, 146.67 − -184*0.5333   = 244.8)
+       x: 80, 292, 504, 716, 744.3, 755, 786.7, 928, 1069.3, 1140 -->
+  <polyline fill="none" stroke="#00bcd4" stroke-width="2.5"
+    points="80,152 292,160 504,176 716,184 744.3,149.3 755,138.67 786.7,152 928,194.67 1069.3,226.67 1140,244.8"/>
+  <text x="100" y="148" fill="#00bcd4" font-size="12" font-weight="700">BTC − target</text>
+
+  <!-- Mark the entry on Panel A -->
+  <circle cx="716" cy="184" r="5" fill="#22c55e" stroke="#fff" stroke-width="1.5"/>
+  <text x="716" y="200" fill="#22c55e" font-size="11" text-anchor="middle">entry</text>
+
+  <!-- Mark the brief spike where current emergency fires -->
+  <circle cx="755" cy="138.67" r="6" fill="#fbbf24" stroke="#000" stroke-width="2"/>
+
+  <!-- Annotation: "BTC briefly above target" -->
+  <text x="755" y="126" fill="#fbbf24" font-size="11" text-anchor="middle" font-weight="600">
+    +15 above target
+  </text>
+
+  <!-- Mark the close on Panel A -->
+  <circle cx="1140" cy="244.8" r="5" fill="#ef4444" stroke="#fff" stroke-width="1.5"/>
+  <text x="1140" y="262" fill="#ef4444" font-size="11" text-anchor="end">close: −$184</text>
+
+  <!-- =================== BOTTOM PANEL: DOWN share price =================== -->
+  <text x="40" y="350" fill="#9ca3af" font-size="12" font-weight="600">PANEL B — DOWN share price (cents)</text>
+  <text x="40" y="366" fill="#666" font-size="11">the "bid signal" — what triggers the emergency in today's code</text>
+
+  <!-- Plot area for Panel B: x 80..1140, y 380..620 (height 240)
+       DOWN price range: 0..100 cents
+       y(c) = 620 − c * 2.4
+       (0  → 620, 50 → 500, 100 → 380) -->
+
+  <!-- Gridlines -->
+  <g stroke="#1f1f1f" stroke-width="1">
+    <line x1="80" y1="380" x2="1140" y2="380"/>  <!-- 100 -->
+    <line x1="80" y1="428" x2="1140" y2="428"/>  <!--  80 -->
+    <line x1="80" y1="475.2" x2="1140" y2="475.2"/> <!-- 60 -->
+    <line x1="80" y1="495.2" x2="1140" y2="495.2"/> <!-- ~52 -->
+    <line x1="80" y1="524" x2="1140" y2="524"/>  <!--  40 -->
+    <line x1="80" y1="572" x2="1140" y2="572"/>  <!--  20 -->
+    <line x1="80" y1="620" x2="1140" y2="620"/>  <!--   0 -->
+  </g>
+
+  <!-- Y labels (Panel B) -->
+  <g fill="#888" text-anchor="end" font-size="11">
+    <text x="74" y="384">100¢</text>
+    <text x="74" y="432">80¢</text>
+    <text x="74" y="479">60¢</text>
+    <text x="74" y="528">40¢</text>
+    <text x="74" y="576">20¢</text>
+    <text x="74" y="624">0¢</text>
+  </g>
+
+  <!-- Emergency 52¢ line -->
+  <line x1="80" y1="495.2" x2="1140" y2="495.2" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1148" y="499" fill="#f59e0b" font-size="11">52¢ EMERGENCY</text>
+
+  <!-- DOWN price curve mirrors Panel A inversely:
+       (0,   55)        DOWN around 55 at window open
+       (60,  58)
+       (120, 65)
+       (180, 56)        ← entry (bid was right around here)
+       (188, 53)
+       (191, 49)        ← bid hits 0.52 / dips just under → EMERGENCY in current code
+       (200, 55)
+       (240, 70)
+       (280, 88)
+       (300, 99)        ← settles near $1
+       y = 620 − c*2.4
+       (0,   620-55*2.4 = 488)
+       (60,  620-58*2.4 = 480.8)
+       (120, 620-65*2.4 = 464)
+       (180, 620-56*2.4 = 485.6)
+       (188, 620-53*2.4 = 492.8)
+       (191, 620-49*2.4 = 502.4)
+       (200, 620-55*2.4 = 488)
+       (240, 620-70*2.4 = 452)
+       (280, 620-88*2.4 = 408.8)
+       (300, 620-99*2.4 = 382.4)
+       x: same as panel A. -->
+  <polyline fill="none" stroke="#ef4444" stroke-width="2.5"
+    points="80,488 292,480.8 504,464 716,485.6 744.3,492.8 755,502.4 786.7,488 928,452 1069.3,408.8 1140,382.4"/>
+  <text x="100" y="476" fill="#ef4444" font-size="12" font-weight="700">DOWN bid</text>
+
+  <!-- Mark entry -->
+  <circle cx="716" cy="485.6" r="5" fill="#22c55e" stroke="#fff" stroke-width="1.5"/>
+  <text x="716" y="476" fill="#22c55e" font-size="11" text-anchor="middle">buy DOWN 56¢</text>
+
+  <!-- Mark current-bot emergency point -->
+  <circle cx="755" cy="502.4" r="7" fill="#fbbf24" stroke="#000" stroke-width="2"/>
+
+  <!-- Mark close -->
+  <circle cx="1140" cy="382.4" r="5" fill="#22c55e" stroke="#fff" stroke-width="1.5"/>
+  <text x="1140" y="372" fill="#22c55e" font-size="11" text-anchor="end">resolves $1</text>
+
+  <!-- =================== X-AXIS (shared) =================== -->
+  <line x1="80" y1="620" x2="1140" y2="620" stroke="#444" stroke-width="1"/>
+  <g stroke="#444" stroke-width="1">
+    <line x1="80" y1="620" x2="80" y2="626"/>
+    <line x1="292" y1="620" x2="292" y2="626"/>
+    <line x1="504" y1="620" x2="504" y2="626"/>
+    <line x1="716" y1="620" x2="716" y2="626"/>
+    <line x1="755" y1="620" x2="755" y2="626"/>
+    <line x1="928" y1="620" x2="928" y2="626"/>
+    <line x1="1140" y1="620" x2="1140" y2="626"/>
+  </g>
+  <g fill="#888" text-anchor="middle" font-size="11">
+    <text x="80" y="642">t=0s</text>
+    <text x="292" y="642">+60s</text>
+    <text x="504" y="642">+120s</text>
+    <text x="716" y="642">+180s</text>
+    <text x="755" y="642" fill="#fbbf24" font-weight="600">+191s</text>
+    <text x="928" y="642">+240s</text>
+    <text x="1140" y="642">+300s (close)</text>
+  </g>
+
+  <!-- Vertical dashed line at the emergency moment, spans both panels -->
+  <line x1="755" y1="120" x2="755" y2="620" stroke="#fbbf24" stroke-width="1" stroke-dasharray="3 4" opacity="0.5"/>
+
+  <!-- Entry vertical line -->
+  <line x1="716" y1="120" x2="716" y2="620" stroke="#22c55e" stroke-width="1" stroke-dasharray="2 4" opacity="0.3"/>
+
+  <!-- =================== DECISION BOX at the +191s moment =================== -->
+  <g transform="translate(220,670)">
+    <rect width="445" height="80" rx="6" fill="#1a1a1a" stroke="#fbbf24" stroke-width="1"/>
+    <text x="14" y="22" fill="#fbbf24" font-size="13" font-weight="700">At +191s, the two signals SAY DIFFERENT THINGS:</text>
+    <text x="14" y="44" fill="#ef4444" font-size="12">
+      <tspan font-weight="600">Bid signal:</tspan> DOWN bid hit 49¢ (≤ 52¢) → fire emergency
+    </text>
+    <text x="14" y="62" fill="#22c55e" font-size="12">
+      <tspan font-weight="600">Thesis signal:</tspan> BTC briefly +$15 above target → entry thesis still ≈ valid
+    </text>
+  </g>
+
+  <g transform="translate(690,670)">
+    <rect width="465" height="80" rx="6" fill="#1a1a1a" stroke="#22c55e" stroke-width="1"/>
+    <text x="14" y="22" fill="#22c55e" font-size="13" font-weight="700">Proposed gate: BOTH must be true to fire emergency</text>
+    <text x="14" y="44" fill="#9ca3af" font-size="12">
+      <tspan>1) bid &#8804; 52¢  </tspan><tspan fill="#fff" font-weight="700">AND</tspan><tspan>  2) BTC crossed target by &#8805; buffer (wrong way)</tspan>
+    </text>
+    <text x="14" y="62" fill="#22c55e" font-size="12">
+      Here ➊ true but ➋ false → HOLD. Trade rides to resolution → +$0.05 instead of −$4.39.
+    </text>
+  </g>
+
+  <!-- Big "X" mark at the emergency point on bottom panel -->
+  <text x="780" y="510" fill="#fbbf24" font-size="22" font-weight="700">←</text>
+  <text x="800" y="514" fill="#fbbf24" font-size="11">current bot bails here</text>
+</svg>

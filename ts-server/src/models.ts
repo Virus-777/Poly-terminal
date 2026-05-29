@@ -38,13 +38,19 @@ export type PaperPair = {
   sizeShares: number;
   entryTs: number;
   trigger: 'strat_a' | 'strat_b';
-  // Half-closed state after an emergency exit on main: the main leg has been
-  // sold (cash credited via mainExit.proceeds) and the opp leg is now being
-  // unwound as a resting limit sell at mainExit.oppSellLimit. Null while the
-  // pair is fully open or fully closed.
+  // Half-closed state after an emergency exit on main: main is sold (cash
+  // credited via mainExit.proceeds). Two sub-cases:
+  //  1) opp was already bought at entry (oppEntryPrice ≠ null when emergency
+  //     fired). oppBuyLimit = null. The opp leg unwinds as a resting limit
+  //     sell at oppSellLimit (default 0.57).
+  //  2) recovery — opp was NEVER bought (oppEntryPrice = null when emergency
+  //     fired). oppBuyLimit is set (default 0.47), and tryFillPendingOpp polls
+  //     for it. Once that fills, oppSellLimit (default 0.52) kicks in and the
+  //     opp is sold for a small offset against the main loss.
   mainExit: {
     sellPrice:    number;
     proceeds:     number;
+    oppBuyLimit:  number | null;
     oppSellLimit: number;
     ts:           number;
   } | null;

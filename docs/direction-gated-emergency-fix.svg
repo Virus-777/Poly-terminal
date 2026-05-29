@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 920" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+      <path d="M0,0 L9,3 L0,6 z" fill="#888"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+      <path d="M0,0 L9,3 L0,6 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arrow-red" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+      <path d="M0,0 L9,3 L0,6 z" fill="#ef4444"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="920" fill="#0a0a0a"/>
+
+  <!-- ===================== Header ===================== -->
+  <text x="700" y="34" text-anchor="middle" fill="#fff" font-size="20" font-weight="700">
+    Plan: direction-gated emergency
+  </text>
+  <text x="700" y="58" text-anchor="middle" fill="#9ca3af" font-size="13">
+    Add a second predicate to the emergency check so it fires only on real thesis breaks, not bid noise
+  </text>
+
+  <!-- Rule box -->
+  <g transform="translate(180,80)">
+    <rect width="1040" height="60" rx="6" fill="#1a1a1a" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="20" y="26" fill="#fbbf24" font-size="13" font-weight="700">RULE</text>
+    <text x="20" y="48" fill="#fff" font-size="16" font-family="ui-monospace, monospace">
+      <tspan fill="#9ca3af">emergency fires only when</tspan>
+      <tspan fill="#ef4444"> ( main bid &#8804; 52&#162; ) </tspan>
+      <tspan fill="#fbbf24" font-weight="700">AND</tspan>
+      <tspan fill="#22c55e"> ( BTC has crossed target the wrong way by &#8805; buffer ) </tspan>
+    </text>
+  </g>
+
+  <!-- ===================== Side-by-side flowcharts ===================== -->
+  <text x="350" y="180" text-anchor="middle" fill="#888" font-size="13" font-weight="600">TODAY</text>
+  <text x="1050" y="180" text-anchor="middle" fill="#22c55e" font-size="13" font-weight="600">PROPOSED</text>
+
+  <!-- LEFT: current logic -->
+  <g transform="translate(110,200)">
+    <!-- Start -->
+    <rect width="480" height="44" rx="22" fill="#1a1a1a" stroke="#444" stroke-width="1"/>
+    <text x="240" y="28" text-anchor="middle" fill="#9ca3af" font-size="13">order-book update (every ~100 ms)</text>
+
+    <!-- Arrow -->
+    <line x1="240" y1="44" x2="240" y2="74" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <!-- Diamond -->
+    <polygon points="240,78 380,138 240,198 100,138" fill="#1a1a1a" stroke="#444" stroke-width="1"/>
+    <text x="240" y="135" text-anchor="middle" fill="#fff" font-size="12">main bid &#8804; 52&#162; ?</text>
+    <text x="240" y="153" text-anchor="middle" fill="#9ca3af" font-size="11">(bid signal)</text>
+
+    <!-- Yes arrow -->
+    <line x1="380" y1="138" x2="430" y2="138" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+    <text x="405" y="130" fill="#ef4444" font-size="11" text-anchor="middle">yes</text>
+
+    <!-- Emergency box -->
+    <rect x="440" y="108" width="100" height="60" rx="6" fill="#7f1d1d" stroke="#ef4444" stroke-width="1"/>
+    <text x="490" y="135" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">EMERGENCY</text>
+    <text x="490" y="152" text-anchor="middle" fill="#fecaca" font-size="11">sell main 52&#162;</text>
+
+    <!-- No arrow -->
+    <line x1="100" y1="138" x2="50" y2="138" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="75" y="130" fill="#9ca3af" font-size="11" text-anchor="middle">no</text>
+
+    <!-- Hold box -->
+    <rect x="-60" y="108" width="100" height="60" rx="6" fill="#1a1a1a" stroke="#666" stroke-width="1"/>
+    <text x="-10" y="135" text-anchor="middle" fill="#9ca3af" font-size="12">hold</text>
+    <text x="-10" y="152" text-anchor="middle" fill="#666" font-size="11">(wait)</text>
+  </g>
+
+  <!-- Vertical divider between the two flowcharts -->
+  <line x1="700" y1="170" x2="700" y2="430" stroke="#333" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- RIGHT: proposed logic -->
+  <g transform="translate(800,200)">
+    <!-- Start -->
+    <rect width="480" height="44" rx="22" fill="#1a1a1a" stroke="#444" stroke-width="1"/>
+    <text x="240" y="28" text-anchor="middle" fill="#9ca3af" font-size="13">order-book update (every ~100 ms)</text>
+
+    <line x1="240" y1="44" x2="240" y2="74" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <!-- First diamond: bid -->
+    <polygon points="240,78 360,128 240,178 120,128" fill="#1a1a1a" stroke="#666" stroke-width="1"/>
+    <text x="240" y="124" text-anchor="middle" fill="#fff" font-size="12">main bid &#8804; 52&#162; ?</text>
+    <text x="240" y="142" text-anchor="middle" fill="#9ca3af" font-size="11">(bid signal)</text>
+
+    <!-- yes branch goes right to second gate -->
+    <line x1="360" y1="128" x2="395" y2="128" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="378" y="120" fill="#fbbf24" font-size="11" text-anchor="middle">yes</text>
+
+    <!-- Second diamond: thesis -->
+    <polygon points="475,78 595,128 475,178 405,128" fill="#1a1a1a" stroke="#22c55e" stroke-width="1.5"/>
+    <text x="475" y="118" text-anchor="middle" fill="#fff" font-size="11">BTC crossed</text>
+    <text x="475" y="132" text-anchor="middle" fill="#fff" font-size="11">target wrong way?</text>
+    <text x="475" y="148" text-anchor="middle" fill="#22c55e" font-size="11">(thesis signal)</text>
+
+    <!-- yes from second gate to emergency -->
+    <line x1="595" y1="128" x2="630" y2="128" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+    <text x="613" y="120" fill="#ef4444" font-size="11" text-anchor="middle">yes</text>
+
+    <rect x="635" y="98" width="100" height="60" rx="6" fill="#7f1d1d" stroke="#ef4444" stroke-width="1"/>
+    <text x="685" y="125" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">EMERGENCY</text>
+    <text x="685" y="142" text-anchor="middle" fill="#fecaca" font-size="11">sell main 52&#162;</text>
+
+    <!-- no from second gate (down): hold (thesis still valid) -->
+    <line x1="475" y1="178" x2="475" y2="208" stroke="#22c55e" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+    <text x="490" y="195" fill="#22c55e" font-size="11">no</text>
+
+    <rect x="395" y="208" width="160" height="60" rx="6" fill="#14532d" stroke="#22c55e" stroke-width="1"/>
+    <text x="475" y="234" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">HOLD</text>
+    <text x="475" y="252" text-anchor="middle" fill="#bbf7d0" font-size="11">thesis still valid</text>
+
+    <!-- no from first diamond (left): hold -->
+    <line x1="120" y1="128" x2="80" y2="128" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="100" y="120" fill="#9ca3af" font-size="11" text-anchor="middle">no</text>
+
+    <rect x="-30" y="98" width="100" height="60" rx="6" fill="#1a1a1a" stroke="#666" stroke-width="1"/>
+    <text x="20" y="125" text-anchor="middle" fill="#9ca3af" font-size="12">hold</text>
+    <text x="20" y="142" text-anchor="middle" fill="#666" font-size="11">(wait)</text>
+  </g>
+
+  <!-- Code-shape boxes -->
+  <g transform="translate(110,460)">
+    <rect width="480" height="55" rx="4" fill="#0e1525" stroke="#1f2937" stroke-width="1"/>
+    <text x="14" y="22" fill="#9ca3af" font-size="11" font-weight="600">today (engine.ts checkPaperExits)</text>
+    <text x="14" y="44" fill="#e5e7eb" font-size="12" font-family="ui-monospace, monospace">
+      if (bestMainBid &lt;= emergencyMain) emergency();
+    </text>
+  </g>
+  <g transform="translate(800,460)">
+    <rect width="480" height="55" rx="4" fill="#0e1525" stroke="#22c55e" stroke-width="1"/>
+    <text x="14" y="22" fill="#22c55e" font-size="11" font-weight="600">proposed</text>
+    <text x="14" y="44" fill="#e5e7eb" font-size="12" font-family="ui-monospace, monospace">
+      if (bidSignal &amp;&amp; thesisBroken(p.mainSide, btc, target, buf)) emergency();
+    </text>
+  </g>
+
+  <!-- ===================== Impact section ===================== -->
+  <text x="700" y="565" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">
+    Impact on today&#8217;s 3 losses
+  </text>
+  <text x="700" y="585" text-anchor="middle" fill="#9ca3af" font-size="12">
+    same trades, same entries — only the exit policy changes
+  </text>
+
+  <!-- Bar chart area: x 100..1300, y 620..830 -->
+  <!-- Zero line at y = 720 -->
+  <line x1="100" y1="720" x2="1300" y2="720" stroke="#444" stroke-width="1"/>
+  <text x="92" y="724" text-anchor="end" fill="#888" font-size="11">$0</text>
+
+  <!-- Y reference lines -->
+  <g stroke="#1f1f1f" stroke-width="1">
+    <line x1="100" y1="620" x2="1300" y2="620"/>
+    <line x1="100" y1="660" x2="1300" y2="660"/>
+    <line x1="100" y1="700" x2="1300" y2="700"/>
+    <line x1="100" y1="740" x2="1300" y2="740"/>
+    <line x1="100" y1="780" x2="1300" y2="780"/>
+    <line x1="100" y1="820" x2="1300" y2="820"/>
+  </g>
+  <g fill="#888" text-anchor="end" font-size="11">
+    <text x="92" y="624">+$8</text>
+    <text x="92" y="664">+$4</text>
+    <text x="92" y="744">−$2</text>
+    <text x="92" y="784">−$6</text>
+    <text x="92" y="824">−$10</text>
+  </g>
+
+  <!-- y(pnl) = 720 − pnl * 10  (so $1 = 10 px) -->
+  <!-- 4 bar groups: Loss#1, Loss#2, Loss#3, Cumulative -->
+  <!-- Each group: pair of bars (red current, green proposed) plus label -->
+
+  <!-- Group 1: Loss #1 (x ~ 250) -->
+  <g transform="translate(150,0)">
+    <text x="120" y="610" text-anchor="middle" fill="#fff" font-size="13" font-weight="600">Loss #1</text>
+    <text x="120" y="850" text-anchor="middle" fill="#9ca3af" font-size="11">01:48 → 01:50</text>
+    <rect x="60"  y="720" width="50" height="43.9" fill="#7f1d1d" stroke="#ef4444"/>
+    <text x="85"  y="780" text-anchor="middle" fill="#ef4444" font-size="12" font-weight="700">−$4.39</text>
+    <rect x="130" y="719.5" width="50" height="0.5" fill="#22c55e" stroke="#22c55e"/>
+    <text x="155" y="710" text-anchor="middle" fill="#22c55e" font-size="12" font-weight="700">+$0.05</text>
+    <text x="85"  y="700" text-anchor="middle" fill="#666" font-size="10">today</text>
+    <text x="155" y="700" text-anchor="middle" fill="#666" font-size="10">proposed</text>
+  </g>
+
+  <!-- Group 2: Loss #2 -->
+  <g transform="translate(450,0)">
+    <text x="120" y="610" text-anchor="middle" fill="#fff" font-size="13" font-weight="600">Loss #2</text>
+    <text x="120" y="850" text-anchor="middle" fill="#9ca3af" font-size="11">02:01 → 02:05</text>
+    <rect x="60"  y="720" width="50" height="50.1" fill="#7f1d1d" stroke="#ef4444"/>
+    <text x="85"  y="790" text-anchor="middle" fill="#ef4444" font-size="12" font-weight="700">−$5.01</text>
+    <rect x="130" y="693.2" width="50" height="26.8" fill="#14532d" stroke="#22c55e"/>
+    <text x="155" y="685" text-anchor="middle" fill="#22c55e" font-size="12" font-weight="700">+$2.68</text>
+    <text x="85"  y="700" text-anchor="middle" fill="#666" font-size="10">today</text>
+    <text x="155" y="675" text-anchor="middle" fill="#666" font-size="10">proposed</text>
+  </g>
+
+  <!-- Group 3: Loss #3 -->
+  <g transform="translate(750,0)">
+    <text x="120" y="610" text-anchor="middle" fill="#fff" font-size="13" font-weight="600">Loss #3</text>
+    <text x="120" y="850" text-anchor="middle" fill="#9ca3af" font-size="11">03:10 → 03:15</text>
+    <rect x="60"  y="720" width="50" height="41.6" fill="#7f1d1d" stroke="#ef4444"/>
+    <text x="85"  y="778" text-anchor="middle" fill="#ef4444" font-size="12" font-weight="700">−$4.16</text>
+    <rect x="130" y="719.5" width="50" height="0.5" fill="#22c55e" stroke="#22c55e"/>
+    <text x="155" y="710" text-anchor="middle" fill="#22c55e" font-size="12" font-weight="700">+$0.05</text>
+    <text x="85"  y="700" text-anchor="middle" fill="#666" font-size="10">today</text>
+    <text x="155" y="700" text-anchor="middle" fill="#666" font-size="10">proposed</text>
+  </g>
+
+  <!-- Group 4: Cumulative -->
+  <g transform="translate(1050,0)">
+    <rect x="40" y="600" width="200" height="252" rx="6" fill="#1a1a1a" stroke="#fbbf24" stroke-width="1"/>
+    <text x="140" y="622" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="700">CUMULATIVE</text>
+    <text x="140" y="640" text-anchor="middle" fill="#9ca3af" font-size="11">across the 3 losses</text>
+    <rect x="60"  y="720" width="50" height="135.6" fill="#7f1d1d" stroke="#ef4444"/>
+    <text x="85"  y="700" text-anchor="middle" fill="#666" font-size="10">today</text>
+    <text x="85"  y="775" text-anchor="middle" fill="#ef4444" font-size="13" font-weight="700">−$13.56</text>
+    <rect x="170" y="692.2" width="50" height="27.8" fill="#14532d" stroke="#22c55e"/>
+    <text x="195" y="685" text-anchor="middle" fill="#22c55e" font-size="13" font-weight="700">+$2.78</text>
+    <text x="195" y="675" text-anchor="middle" fill="#666" font-size="10">proposed</text>
+    <text x="140" y="838" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="700">net saved ≈ $16.34</text>
+  </g>
+
+  <!-- Honest caveat footnote -->
+  <g transform="translate(110,890)">
+    <text x="0" y="0" fill="#666" font-size="11">
+      Caveat: in trades where BTC actually does flip past target (a real reversal), the gate would let the position ride further before bailing — possibly a larger loss vs current behavior. Today's 3 losses all stayed on-thesis; the gate would have caught all of them.
+    </text>
+  </g>
+</svg>

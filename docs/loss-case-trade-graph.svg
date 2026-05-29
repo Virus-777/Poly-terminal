@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#888"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1000" height="600" fill="#0a0a0a"/>
+
+  <!-- Title -->
+  <text x="500" y="32" text-anchor="middle" fill="#fff" font-size="18" font-weight="700">
+    Loss case — Trade #2 (21:00:56 → 21:05:01) — PnL −$3.88
+  </text>
+  <text x="500" y="52" text-anchor="middle" fill="#888" font-size="12">
+    Window target $73,505.65 · Final $73,351.55 ($154 below target → DOWN actually wins)
+  </text>
+
+  <!-- Chart axes
+       Plot area: x = 80 .. 940, y = 90 .. 470 -->
+  <!-- Y gridlines at 0, 20, 40, 50, 52, 60, 80, 100 cents (price in 0..1) -->
+  <g stroke="#1f1f1f" stroke-width="1">
+    <line x1="80" y1="470" x2="940" y2="470"/> <!-- 0 -->
+    <line x1="80" y1="394" x2="940" y2="394"/> <!-- 20 -->
+    <line x1="80" y1="318" x2="940" y2="318"/> <!-- 40 -->
+    <line x1="80" y1="280" x2="940" y2="280"/> <!-- 50 -->
+    <line x1="80" y1="242" x2="940" y2="242"/> <!-- 60 -->
+    <line x1="80" y1="166" x2="940" y2="166"/> <!-- 80 -->
+    <line x1="80" y1="90"  x2="940" y2="90"/>  <!-- 100 -->
+  </g>
+
+  <!-- Y axis labels (cents) -->
+  <g fill="#888" text-anchor="end" font-size="12">
+    <text x="72" y="474">0¢</text>
+    <text x="72" y="398">20¢</text>
+    <text x="72" y="322">40¢</text>
+    <text x="72" y="284">50¢</text>
+    <text x="72" y="246">60¢</text>
+    <text x="72" y="170">80¢</text>
+    <text x="72" y="94">100¢</text>
+  </g>
+  <text x="30" y="280" fill="#888" text-anchor="middle" transform="rotate(-90,30,280)" font-size="12">
+    share price (cents)
+  </text>
+
+  <!-- X axis (time in seconds from entry, 0..245) -->
+  <line x1="80" y1="470" x2="940" y2="470" stroke="#444" stroke-width="1"/>
+
+  <!-- X ticks: t=0, 5, 60, 120, 180, 245
+       x(t) = 80 + (t/245)*860 -->
+  <g stroke="#444" stroke-width="1">
+    <line x1="80" y1="470" x2="80" y2="476"/>   <!-- t=0 -->
+    <line x1="97.5" y1="470" x2="97.5" y2="476"/> <!-- t=5 -->
+    <line x1="290.6" y1="470" x2="290.6" y2="476"/> <!-- t=60 -->
+    <line x1="501.2" y1="470" x2="501.2" y2="476"/> <!-- t=120 -->
+    <line x1="711.8" y1="470" x2="711.8" y2="476"/> <!-- t=180 -->
+    <line x1="940" y1="470" x2="940" y2="476"/>  <!-- t=245 -->
+  </g>
+  <g fill="#888" text-anchor="middle" font-size="11">
+    <text x="80" y="492">t=0s</text>
+    <text x="97.5" y="492">+5s</text>
+    <text x="290.6" y="492">+60s</text>
+    <text x="501.2" y="492">+120s</text>
+    <text x="711.8" y="492">+180s</text>
+    <text x="940" y="492">+245s</text>
+  </g>
+  <text x="500" y="520" fill="#888" text-anchor="middle" font-size="12">
+    seconds since main entry (window closes at +245s)
+  </text>
+
+  <!-- Reference levels -->
+  <!-- Profit exit @ 78 (entry 63 + 15) -->
+  <line x1="80" y1="174" x2="940" y2="174" stroke="#6b6b6b" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="950" y="178" fill="#9ca3af" font-size="11">profit limit 78¢</text>
+
+  <!-- Emergency / opp-sell limit @ 52 -->
+  <line x1="80" y1="272" x2="940" y2="272" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="950" y="276" fill="#f59e0b" font-size="11">emergency / opp-sell 52¢</text>
+
+  <!-- Min-entry-price band @ 56 (from .env STRAT_MIN_ENTRY_PRICE) -->
+  <line x1="80" y1="257" x2="940" y2="257" stroke="#444" stroke-width="1" stroke-dasharray="2 3"/>
+  <text x="950" y="261" fill="#666" font-size="10">min-entry 56¢</text>
+
+  <!-- DOWN share price line (main leg)
+       Approximated trajectory:
+         (0s, 63)        entry — ask 0.63, bid ~0.62
+         (5s, 52)        emergency trigger — bid hit 0.52
+         (15s, 56)       rebound starts as BTC moves back down
+         (60s, 70)
+         (120s, 82)
+         (180s, 90)
+         (245s, 99)      ~ resolves at $1.00 (DOWN wins)
+       x(t) = 80 + (t/245)*860 ; y(c) = 470 - c*3.8 -->
+  <polyline
+    fill="none"
+    stroke="#ef4444"
+    stroke-width="2.5"
+    points="
+      80,230.6
+      97.5,272
+      132.6,257.2
+      290.6,204
+      501.2,158.4
+      711.8,128
+      940,93.8
+    "/>
+  <text x="120" y="218" fill="#ef4444" font-size="13" font-weight="700">DOWN (main)</text>
+
+  <!-- DOWN entry & emergency markers -->
+  <circle cx="80" cy="230.6" r="5" fill="#ef4444" stroke="#fff" stroke-width="1.5"/>
+  <text x="60" y="222" fill="#ef4444" font-size="11" text-anchor="end">63¢ entry</text>
+
+  <circle cx="97.5" cy="272" r="6" fill="#fbbf24" stroke="#000" stroke-width="2"/>
+  <text x="155" y="276" fill="#fbbf24" font-size="11">✗ sold @ 52¢ (5s after entry)</text>
+
+  <circle cx="940" cy="93.8" r="5" fill="#22c55e" stroke="#fff" stroke-width="1.5"/>
+  <text x="930" y="86" fill="#22c55e" font-size="11" text-anchor="end">$1.00 ✓</text>
+
+  <!-- UP share price line (opp leg)
+       Approximated:
+         (0s, 33)        opp ask 0.33 (filled at limit ≈ 0.33 after main entry)
+         (5s, 47)        peaks as DOWN dips
+         (15s, 42)
+         (60s, 28)
+         (120s, 16)
+         (180s, 8)
+         (245s, 1)       resolves at $0 (UP loses) -->
+  <polyline
+    fill="none"
+    stroke="#3b82f6"
+    stroke-width="2.5"
+    points="
+      80,344.6
+      97.5,291.4
+      132.6,310.4
+      290.6,363.6
+      501.2,409.2
+      711.8,439.6
+      940,466.2
+    "/>
+  <text x="120" y="380" fill="#3b82f6" font-size="13" font-weight="700">UP (opp)</text>
+
+  <!-- UP entry marker -->
+  <circle cx="80" cy="344.6" r="5" fill="#3b82f6" stroke="#fff" stroke-width="1.5"/>
+  <text x="60" y="338" fill="#3b82f6" font-size="11" text-anchor="end">33¢ entry</text>
+
+  <!-- UP peak marker (briefly hit ~47¢ when DOWN dipped) -->
+  <circle cx="97.5" cy="291.4" r="4" fill="#3b82f6" stroke="#fff" stroke-width="1"/>
+
+  <!-- UP resolution marker -->
+  <circle cx="940" cy="466.2" r="5" fill="#ef4444" stroke="#fff" stroke-width="1.5"/>
+  <text x="930" y="460" fill="#ef4444" font-size="11" text-anchor="end">$0 ✗</text>
+
+  <!-- Annotation: missed profit zone (between actual emergency-sell and what would've happened) -->
+  <polygon
+    points="97.5,272 940,272 940,93.8 97.5,230.6"
+    fill="#22c55e" opacity="0.06"/>
+  <text x="500" y="200" fill="#22c55e" font-size="13" text-anchor="middle" font-weight="600" opacity="0.8">
+    ↑ profit forfeited (DOWN climbed to $1 → bot missed +$3.71)
+  </text>
+
+  <!-- Inset: trade summary -->
+  <g transform="translate(660,540)">
+    <rect width="280" height="50" rx="4" fill="#1a1a1a" stroke="#333" stroke-width="1"/>
+    <text x="14" y="20" fill="#fff" font-weight="600" font-size="12">Actual PnL: −$3.88</text>
+    <text x="14" y="38" fill="#22c55e" font-size="11">If held to resolution: +$0.07</text>
+    <text x="160" y="38" fill="#888" font-size="11">→ swing $3.95</text>
+  </g>
+
+  <!-- Inset: event timeline at top-right -->
+  <g transform="translate(60,80)">
+    <text x="0" y="0" fill="#9ca3af" font-size="11">approximated curve between +15s and +245s (no intermediate ticks in log)</text>
+  </g>
+</svg>
