@@ -47,7 +47,7 @@ export type WireLogEntry = {
   msg: string;
 };
 
-export type WirePaperPair = {
+export type WirePair = {
   main_side: 'up' | 'down';
   main_entry_price: number;
   opp_entry_price: number | null;
@@ -62,15 +62,28 @@ export type WirePaperPair = {
     opp_sell_limit: number;
     ts:            number;
   } | null;
+  mode: 'paper' | 'real';
+  main_order_id?: string;
+  opp_order_id?: string;
+  profit_main_order_id?: string;
+  profit_opp_order_id?: string;
+  emergency_opp_order_id?: string;
 };
+
+/** @deprecated alias kept while frontend migrates. */
+export type WirePaperPair = WirePair;
 
 export type WireStrategy = {
   enabled: boolean;
   size_usd: number;
   latency_ms: number;
-  balance: number;
-  realized_pnl: number;
-  paper_pair: WirePaperPair | null;
+  mode: 'paper' | 'real';
+  paper_mode: boolean;
+  paper_balance: number;
+  paper_realized_pnl: number;
+  real_balance: number;
+  real_realized_pnl: number;
+  pair: WirePair | null;
 };
 
 export type WireEngineState = {
@@ -137,6 +150,7 @@ export type WireTrade = {
   label: string;                // short tag for the marker — 'main', 'opp',
                                 // 'emergency', 'profit', 'recovery-buy',
                                 // 'recovery-sell', 'resolution'
+  mode?: 'paper' | 'real';
 };
 
 // ── Serializers ─────────────────────────────────────────────────────────────

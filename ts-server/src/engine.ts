@@ -35,6 +35,7 @@ export type EngineState = EngineStateForStrategy & {
   positions: Position[];
   openOrders: OpenOrder[];
   paperRealizedPnl: number;
+  realRealizedPnl: number;
   paperBalance: number;
   // Server-side rolling history mirrored on every connected client. Included
   // in every snapshot so refreshed/new clients see the full historical
@@ -66,6 +67,7 @@ function freshState(): EngineState {
     pair: null,
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     paperRealizedPnl: 0,
+    realRealizedPnl: 0,
     paperBalance: STRAT_INITIAL_BALANCE,
     lastProfitExitTs: 0,
     marketHistory:   [],
@@ -314,9 +316,13 @@ export class BotEngine {
       enabled: STRAT_CFG.enabled,
       size_usd: STRAT_CFG.sizeUsd,
       latency_ms: STRAT_CFG.latencyMs,
-      balance: s.paperBalance,
-      realized_pnl: s.paperRealizedPnl,
-      paper_pair: s.pair === null ? null : {
+      mode: STRAT_CFG.paperMode ? 'paper' : 'real',
+      paper_mode: STRAT_CFG.paperMode,
+      paper_balance: s.paperBalance,
+      paper_realized_pnl: s.paperRealizedPnl,
+      real_balance: s.balance < 0 ? 0 : s.balance,
+      real_realized_pnl: s.realRealizedPnl,
+      pair: s.pair === null ? null : {
         main_side: s.pair.mainSide,
         main_entry_price: s.pair.mainEntryPrice,
         opp_entry_price: s.pair.oppEntryPrice,
@@ -329,6 +335,12 @@ export class BotEngine {
           opp_sell_limit: s.pair.mainExit.oppSellLimit,
           ts:             s.pair.mainExit.ts,
         },
+        mode: s.pair.mode,
+        main_order_id: s.pair.mainOrderID,
+        opp_order_id: s.pair.oppOrderID,
+        profit_main_order_id: s.pair.profitMainOrderID,
+        profit_opp_order_id: s.pair.profitOppOrderID,
+        emergency_opp_order_id: s.pair.emergencyOppOrderID,
       },
     };
     return {
@@ -714,31 +726,43 @@ export class BotEngine {
   }
 
   broadcastStrategyState(): void {
-    const p = this.state.pair;
+    const s = this.state;
+    const p = s.pair;
+    const strategy: WireStrategy = {
+      enabled: STRAT_CFG.enabled,
+      size_usd: STRAT_CFG.sizeUsd,
+      latency_ms: STRAT_CFG.latencyMs,
+      mode: STRAT_CFG.paperMode ? 'paper' : 'real',
+      paper_mode: STRAT_CFG.paperMode,
+      paper_balance: s.paperBalance,
+      paper_realized_pnl: s.paperRealizedPnl,
+      real_balance: s.balance < 0 ? 0 : s.balance,
+      real_realized_pnl: s.realRealizedPnl,
+      pair: p === null ? null : {
+        main_side: p.mainSide,
+        main_entry_price: p.mainEntryPrice,
+        opp_entry_price: p.oppEntryPrice,
+        size_shares: p.sizeShares,
+        entry_ts: p.entryTs,
+        trigger: p.trigger,
+        main_exit: p.mainExit === null ? null : {
+          sell_price:     p.mainExit.sellPrice,
+          proceeds:       p.mainExit.proceeds,
+          opp_sell_limit: p.mainExit.oppSellLimit,
+          ts:             p.mainExit.ts,
+        },
+        mode: p.mode,
+        main_order_id: p.mainOrderID,
+        opp_order_id: p.oppOrderID,
+        profit_main_order_id: p.profitMainOrderID,
+        profit_opp_order_id: p.profitOppOrderID,
+        emergency_opp_order_id: p.emergencyOppOrderID,
+      },
+    };
     this.broadcast({
       type: 'strategy',
       ts: Date.now() / 1000,
-      data: {
-        enabled: STRAT_CFG.enabled,
-        size_usd: STRAT_CFG.sizeUsd,
-        latency_ms: STRAT_CFG.latencyMs,
-        balance: this.state.paperBalance,
-        realized_pnl: this.state.paperRealizedPnl,
-        paper_pair: p === null ? null : {
-          main_side: p.mainSide,
-          main_entry_price: p.mainEntryPrice,
-          opp_entry_price: p.oppEntryPrice,
-          size_shares: p.sizeShares,
-          entry_ts: p.entryTs,
-          trigger: p.trigger,
-          main_exit: p.mainExit === null ? null : {
-            sell_price:     p.mainExit.sellPrice,
-            proceeds:       p.mainExit.proceeds,
-            opp_sell_limit: p.mainExit.oppSellLimit,
-            ts:             p.mainExit.ts,
-          },
-        },
-      },
+      data: strategy,
     });
   }
 
