@@ -1,6 +1,34 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import { BotEngine } from '../src/engine.js';
 import type { PaperPair } from '../src/models.js';
+import { updateStratCfg, STRAT_CFG } from '../src/config.js';
+
+// Lock the tunables that the assertions hardcode. Without this, a developer
+// changing the live .env breaks unrelated tests.
+const TEST_STRAT_CFG = {
+  hedgeOffset:          3,
+  hedgeDeltaMain:       15,
+  hedgeDeltaOpp:        8,
+  hedgeOppFloor:        10,
+  hedgeOppFloorTrigger: 8,
+  hedgeEmergencyMain:   52,
+  hedgeEmergencyOpp:    52,
+};
+
+// Snapshot the original values so we can restore them after this test file
+// finishes (vitest runs files in parallel by default; we don't want leakage).
+const ORIGINAL_STRAT_CFG = {
+  hedgeOffset:          STRAT_CFG.hedgeOffset,
+  hedgeDeltaMain:       STRAT_CFG.hedgeDeltaMain,
+  hedgeDeltaOpp:        STRAT_CFG.hedgeDeltaOpp,
+  hedgeOppFloor:        STRAT_CFG.hedgeOppFloor,
+  hedgeOppFloorTrigger: STRAT_CFG.hedgeOppFloorTrigger,
+  hedgeEmergencyMain:   STRAT_CFG.hedgeEmergencyMain,
+  hedgeEmergencyOpp:    STRAT_CFG.hedgeEmergencyOpp,
+};
+
+beforeEach(() => { updateStratCfg(TEST_STRAT_CFG); });
+afterAll(()  => { updateStratCfg(ORIGINAL_STRAT_CFG); });
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
