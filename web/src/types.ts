@@ -56,12 +56,16 @@ export interface WireEngineState {
 }
 
 export interface WireStrategy {
-  enabled:        boolean;
-  size_usd:       number;
-  latency_ms:     number;
-  balance:        number;
-  realized_pnl:   number;
-  paper_pair: {
+  enabled:            boolean;
+  size_usd:           number;
+  latency_ms:         number;
+  mode:               'paper' | 'real';
+  paper_mode:         boolean;
+  paper_balance:      number;
+  paper_realized_pnl: number;
+  real_balance:       number;
+  real_realized_pnl:  number;
+  pair: {
     main_side: 'up' | 'down';
     main_entry_price: number;
     opp_entry_price: number | null;
@@ -74,6 +78,12 @@ export interface WireStrategy {
       opp_sell_limit: number;
       ts:             number;
     } | null;
+    mode: 'paper' | 'real';
+    main_order_id?: string;
+    opp_order_id?: string;
+    profit_main_order_id?: string;
+    profit_opp_order_id?: string;
+    emergency_opp_order_id?: string;
   } | null;
 }
 
@@ -89,6 +99,7 @@ export interface WireTrade {
   kind:  'buy' | 'sell';
   price: number;
   label: string;
+  mode?: 'paper' | 'real';
 }
 
 export interface WireStratFieldMeta {

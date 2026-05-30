@@ -25,7 +25,7 @@ function Clock() {
 // Build the badge's "held legs" description. After recovery was removed, the
 // only post-emergency state with an open pair is "main sold, opp held pending
 // sell at oppSellLimit". Unhedged emergency closes the pair fully.
-function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strategy']['paperPair']>): string {
+function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strategy']['pair']>): string {
   const mainName = p.mainSide.toUpperCase();
   const oppName  = p.mainSide === 'up' ? 'DOWN' : 'UP';
   const mainHeld = p.mainExit === null;
@@ -41,19 +41,30 @@ function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strat
   return `hold ${oppName} at ${fmtCents(p.oppEntryPrice as number)} (post-emergency, sell @ ${fmtCents(ex.oppSellLimit)})`;
 }
 
-function PaperBadge() {
+function ModeBadge() {
   const strategy = useStore(s => s.strategy);
   if (!strategy.enabled) return null;
-  const pnl = strategy.realizedPnl;
+
+  const isReal  = strategy.mode === 'real';
+  const balance = isReal ? strategy.realBalance      : strategy.paperBalance;
+  const pnl     = isReal ? strategy.realRealizedPnl  : strategy.paperRealizedPnl;
+  const label   = isReal ? 'REAL'                    : 'PAPER';
+  const styles  = isReal
+    ? 'bg-red-600/20 border-red-500/40 text-red-300'
+    : 'bg-yellow-300/20 border-yellow-300/40 text-yellow-300';
+  const tooltip = isReal
+    ? `Real trading active — $${strategy.sizeUsd.toFixed(2)} per entry`
+    : `Paper trading active — $${strategy.sizeUsd.toFixed(2)} per entry, ${strategy.latencyMs.toFixed(0)}ms latency sim`;
+
   const pnlSign = pnl >= 0 ? '+' : '';
   const pnlColor = pnl >= 0 ? 'text-green-500' : 'text-red-500';
-  const heldText = strategy.paperPair ? describeHeld(strategy.paperPair) : '';
+  const heldText = strategy.pair ? describeHeld(strategy.pair) : '';
   return (
-    <span className="inline-flex items-center gap-2 ml-2 px-2 py-0.5 rounded bg-yellow-300/20 border border-yellow-300/40 text-yellow-300 text-xs font-semibold tracking-wide"
-          title={`Paper trading active — $${strategy.sizeUsd.toFixed(2)} per entry, ${strategy.latencyMs.toFixed(0)}ms latency sim`}>
-      <span>PAPER</span>
+    <span className={`inline-flex items-center gap-2 ml-2 px-2 py-0.5 rounded border text-xs font-semibold tracking-wide ${styles}`}
+          title={tooltip}>
+      <span>{label}</span>
       <span className="text-text-dim font-normal">Bal</span>
-      <span className="tabular-nums text-white">{fmtUSD(strategy.balance)}</span>
+      <span className="tabular-nums text-white">{fmtUSD(balance)}</span>
       <span className="text-text-dim font-normal">PnL</span>
       <span className={`tabular-nums ${pnlColor}`}>{pnlSign}{fmtUSD(pnl)}</span>
       {heldText && (
@@ -98,7 +109,7 @@ export default function PriceBar() {
         </>
       )}
 
-      <PaperBadge />
+      <ModeBadge />
 
       <div className="flex-1" />
 

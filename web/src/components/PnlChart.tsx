@@ -28,7 +28,9 @@ function formatLocal(time: Time): string {
 
 function PnlChartHeader() {
   const strategy = useStore(s => s.strategy);
-  const pnl = strategy.realizedPnl;
+  const isReal = strategy.mode === 'real';
+  const pnl     = isReal ? strategy.realRealizedPnl  : strategy.paperRealizedPnl;
+  const balance = isReal ? strategy.realBalance       : strategy.paperBalance;
   const sign = pnl >= 0 ? '+' : '';
   const color = pnl >= 0 ? 'text-green-500' : 'text-red-500';
   return (
@@ -38,7 +40,7 @@ function PnlChartHeader() {
         {sign}{fmtUSD(pnl)}
       </span>
       <span className="text-text-dim text-sm">
-        Bal {fmtUSD(strategy.balance)}
+        Bal {fmtUSD(balance)}
       </span>
     </div>
   );

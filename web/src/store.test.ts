@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useStore, applyEvent } from './store';
-import type { WireEvent, WireEngineState } from './types';
+import type { WireEvent, WireEngineState, WireStrategy } from './types';
 
 const baseState: WireEngineState = {
   btc_price: 0, btc_prev: 0, target_price: 0,
@@ -97,6 +97,32 @@ describe('store dispatch', () => {
     expect(s.logs.length).toBe(500);
     expect(s.logs[0].msg).toBe('msg 100');
     expect(s.logs[499].msg).toBe('msg 599');
+  });
+
+  it('maps a real-mode strategy event with both ledgers', () => {
+    const wireStrat: WireStrategy = {
+      enabled: true,
+      size_usd: 25,
+      latency_ms: 0,
+      mode: 'real',
+      paper_mode: false,
+      paper_balance: 42.5,
+      paper_realized_pnl: -2.5,
+      real_balance: 18.0,
+      real_realized_pnl: 1.25,
+      pair: null,
+    };
+    const ev: WireEvent = { type: 'strategy', ts: 2000, data: wireStrat };
+    applyEvent(ev);
+    const s = useStore.getState();
+    expect(s.strategy.mode).toBe('real');
+    expect(s.strategy.paperBalance).toBe(42.5);
+    expect(s.strategy.paperRealizedPnl).toBe(-2.5);
+    expect(s.strategy.realBalance).toBe(18.0);
+    expect(s.strategy.realRealizedPnl).toBe(1.25);
+    expect(s.strategy.pair).toBeNull();
+    // combined PnL appended to history
+    expect(s.pnlHistory[s.pnlHistory.length - 1][1]).toBeCloseTo(-1.25);
   });
 
   it('snapshot records server time offset', () => {

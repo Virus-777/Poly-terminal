@@ -62,12 +62,16 @@ export interface LogEntry {
 }
 
 export interface Strategy {
-  enabled:       boolean;
-  sizeUsd:       number;
-  latencyMs:     number;
-  balance:       number;
-  realizedPnl:   number;
-  paperPair: {
+  enabled:            boolean;
+  sizeUsd:            number;
+  latencyMs:          number;
+  mode:               'paper' | 'real';
+  paperMode:          boolean;
+  paperBalance:       number;
+  paperRealizedPnl:   number;
+  realBalance:        number;
+  realRealizedPnl:    number;
+  pair: {
     mainSide: 'up' | 'down';
     mainEntryPrice: number;
     oppEntryPrice: number | null;
@@ -80,6 +84,12 @@ export interface Strategy {
       oppSellLimit: number;
       ts:           number;
     } | null;
+    mode: 'paper' | 'real';
+    mainOrderID?: string;
+    oppOrderID?: string;
+    profitMainOrderID?: string;
+    profitOppOrderID?: string;
+    emergencyOppOrderID?: string;
   } | null;
 }
 
@@ -124,8 +134,10 @@ interface State {
 
 const emptyStrategy: Strategy = {
   enabled: false, sizeUsd: 0, latencyMs: 0,
-  balance: 0, realizedPnl: 0,
-  paperPair: null,
+  mode: 'paper', paperMode: true,
+  paperBalance: 0, paperRealizedPnl: 0,
+  realBalance: 0, realRealizedPnl: 0,
+  pair: null,
 };
 
 const emptyOrderbook: Orderbook = {
@@ -249,24 +261,34 @@ function applyState(state: WireEngineState): Partial<State> {
 function strategyFromWire(s: import('./types').WireStrategy | undefined): Strategy {
   if (!s) return { ...emptyStrategy };
   return {
-    enabled:      s.enabled,
-    sizeUsd:      s.size_usd,
-    latencyMs:    s.latency_ms,
-    balance:      s.balance,
-    realizedPnl:  s.realized_pnl,
-    paperPair: s.paper_pair === null ? null : {
-      mainSide:       s.paper_pair.main_side,
-      mainEntryPrice: s.paper_pair.main_entry_price,
-      oppEntryPrice:  s.paper_pair.opp_entry_price,
-      sizeShares:     s.paper_pair.size_shares,
-      entryTs:        s.paper_pair.entry_ts,
-      trigger:        s.paper_pair.trigger,
-      mainExit: s.paper_pair.main_exit === null ? null : {
-        sellPrice:    s.paper_pair.main_exit.sell_price,
-        proceeds:     s.paper_pair.main_exit.proceeds,
-        oppSellLimit: s.paper_pair.main_exit.opp_sell_limit,
-        ts:           s.paper_pair.main_exit.ts,
+    enabled:           s.enabled,
+    sizeUsd:           s.size_usd,
+    latencyMs:         s.latency_ms,
+    mode:              s.mode,
+    paperMode:         s.paper_mode,
+    paperBalance:      s.paper_balance,
+    paperRealizedPnl:  s.paper_realized_pnl,
+    realBalance:       s.real_balance,
+    realRealizedPnl:   s.real_realized_pnl,
+    pair: s.pair === null ? null : {
+      mainSide:        s.pair.main_side,
+      mainEntryPrice:  s.pair.main_entry_price,
+      oppEntryPrice:   s.pair.opp_entry_price,
+      sizeShares:      s.pair.size_shares,
+      entryTs:         s.pair.entry_ts,
+      trigger:         s.pair.trigger,
+      mainExit:        s.pair.main_exit === null ? null : {
+        sellPrice:    s.pair.main_exit.sell_price,
+        proceeds:     s.pair.main_exit.proceeds,
+        oppSellLimit: s.pair.main_exit.opp_sell_limit,
+        ts:           s.pair.main_exit.ts,
       },
+      mode:                  s.pair.mode,
+      mainOrderID:           s.pair.main_order_id,
+      oppOrderID:            s.pair.opp_order_id,
+      profitMainOrderID:     s.pair.profit_main_order_id,
+      profitOppOrderID:      s.pair.profit_opp_order_id,
+      emergencyOppOrderID:   s.pair.emergency_opp_order_id,
     },
   };
 }
@@ -365,7 +387,7 @@ export function applyEvent(ev: WireEvent): void {
         ...applyState(ev.data.state),
         logs: ev.data.logs.map(l => ({ ...l })),
         strategy: strat,
-        pnlHistory:      (serverPnl    && serverPnl.length    > 0) ? serverPnl    : [[ev.ts, strat.realizedPnl]],
+        pnlHistory:      (serverPnl    && serverPnl.length    > 0) ? serverPnl    : [[ev.ts, strat.paperRealizedPnl + strat.realRealizedPnl]],
         marketHistory:   serverMarket ?? [],
         marketRotations: serverRots   ?? [],
         tradeEvents:     (serverTrades ?? []).map(t => ({
@@ -462,37 +484,17 @@ export function applyEvent(ev: WireEvent): void {
     }
     case 'strategy': {
       const cur = useStore.getState();
-      const newPnl = ev.data.realized_pnl;
+      const wireStrat = ev.data as import('./types').WireStrategy;
+      const newStrategy = strategyFromWire(wireStrat);
+      const oldPnl = cur.strategy.realRealizedPnl + cur.strategy.paperRealizedPnl;
+      const newPnl = newStrategy.realRealizedPnl + newStrategy.paperRealizedPnl;
       // Append a PnL point only when realized value moved. Strategy events also
-      // fire on opp-leg fills and balance broadcasts where realizedPnl is unchanged.
+      // fire on opp-leg fills and balance broadcasts where pnl is unchanged.
       const last = cur.pnlHistory[cur.pnlHistory.length - 1];
-      const pnlHistory = (last && last[1] === newPnl)
+      const pnlHistory = (last && last[1] === newPnl && oldPnl === newPnl)
         ? cur.pnlHistory
         : [...cur.pnlHistory, [ev.ts, newPnl] as [number, number]];
-      set({
-        strategy: {
-          enabled:      ev.data.enabled,
-          sizeUsd:      ev.data.size_usd,
-          latencyMs:    ev.data.latency_ms,
-          balance:      ev.data.balance,
-          realizedPnl:  newPnl,
-          paperPair: ev.data.paper_pair === null ? null : {
-            mainSide:       ev.data.paper_pair.main_side,
-            mainEntryPrice: ev.data.paper_pair.main_entry_price,
-            oppEntryPrice:  ev.data.paper_pair.opp_entry_price,
-            sizeShares:     ev.data.paper_pair.size_shares,
-            entryTs:        ev.data.paper_pair.entry_ts,
-            trigger:        ev.data.paper_pair.trigger,
-            mainExit: ev.data.paper_pair.main_exit === null ? null : {
-              sellPrice:    ev.data.paper_pair.main_exit.sell_price,
-              proceeds:     ev.data.paper_pair.main_exit.proceeds,
-              oppSellLimit: ev.data.paper_pair.main_exit.opp_sell_limit,
-              ts:           ev.data.paper_pair.main_exit.ts,
-            },
-          },
-        },
-        pnlHistory,
-      });
+      set({ strategy: newStrategy, pnlHistory });
       return;
     }
     case 'trade': {
