@@ -27,7 +27,7 @@ function emptyState(): EngineStateForStrategy {
     last10Prices: [],
     upAsks: new Map(), upBids: new Map(),
     downAsks: new Map(), downBids: new Map(),
-    paperPair: null,
+    pair: null,
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     market: null,
     lastProfitExitTs: 0,
@@ -39,7 +39,7 @@ function stateForWindow(opts: {
   last10?: number[];
   upAsks?: Record<number, number>; upBids?: Record<number, number>;
   downAsks?: Record<number, number>; downBids?: Record<number, number>;
-  paperPair?: PaperPair | null;
+  pair?: PaperPair | null;
   btcAboveBandSince?: number;
   btcBelowBandSince?: number;
   endTs?: number;
@@ -52,7 +52,7 @@ function stateForWindow(opts: {
   s.upBids = new Map(Object.entries(opts.upBids ?? {}).map(([k, v]) => [Number(k), v]));
   s.downAsks = new Map(Object.entries(opts.downAsks ?? {}).map(([k, v]) => [Number(k), v]));
   s.downBids = new Map(Object.entries(opts.downBids ?? {}).map(([k, v]) => [Number(k), v]));
-  s.paperPair = opts.paperPair ?? null;
+  s.pair = opts.pair ?? null;
   s.btcAboveBandSince = opts.btcAboveBandSince ?? 0;
   s.btcBelowBandSince = opts.btcBelowBandSince ?? 0;
   s.market = {
@@ -71,6 +71,7 @@ function pair(mainSide: 'up' | 'down'): PaperPair {
     mainSide, mainEntryPrice: 0.50, oppEntryPrice: 0.45,
     sizeShares: 10, entryTs: 999_999, trigger: 'strat_a',
     mainExit: null,
+    mode: 'paper',
   };
 }
 
@@ -151,7 +152,7 @@ describe('Strategy A UP', () => {
       btc: 107_500, target: 107_400,
       last10: Array(10).fill(107_493),
       upAsks: { 0.50: 100 },
-      paperPair: pair('up'),
+      pair: pair('up'),
     });
     expect(computeActions(s, defaultCfg(), 1_000_000 - 200)).toEqual([]);
   });
@@ -191,7 +192,7 @@ describe('Strategy A DOWN', () => {
       btc: 107_300, target: 107_400,
       last10: Array(10).fill(107_307),
       downAsks: { 0.50: 100 },
-      paperPair: pair('down'),
+      pair: pair('down'),
     });
     expect(computeActions(s, defaultCfg(), 1_000_000 - 200)).toEqual([]);
   });
@@ -223,7 +224,7 @@ describe('Strategy B UP (sustained breakout)', () => {
       btc: 107_460, target: 107_400,
       upAsks: { 0.70: 100 },
       btcAboveBandSince: 999_900,
-      paperPair: pair('up'),
+      pair: pair('up'),
     });
     expect(computeActions(s, defaultCfg(), 999_911)
       .some(a => a.kind === 'BuyPair' && a.trigger === 'strat_b')).toBe(false);

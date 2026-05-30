@@ -30,6 +30,7 @@ function existingPair(opts: {
     entryTs: 1_000_000_000 - 30,
     trigger: 'strat_a',
     mainExit: opts.mainExit ?? null,
+    mode: 'paper',
   };
 }
 
@@ -47,7 +48,7 @@ describe('doPaperFill(BuyPair)', () => {
     eng.state.upAsks   = new Map([[0.50, 100]]);
     eng.state.downAsks = new Map([[0.40, 100]]);  // would have fit oppLimit=0.46
     eng.doPaperFill({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    const p = eng.state.paperPair!;
+    const p = eng.state.pair!;
     expect(p).not.toBeNull();
     expect(p.mainSide).toBe('up');
     expect(p.mainEntryPrice).toBeCloseTo(0.50, 6);
@@ -62,7 +63,7 @@ describe('doPaperFill(BuyPair)', () => {
   it('rejected when main ask is empty', () => {
     eng.state.upAsks = new Map();
     eng.doPaperFill({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.state.paperBalance).toBe(50.0);
   });
 
@@ -70,7 +71,7 @@ describe('doPaperFill(BuyPair)', () => {
     eng.state.upAsks   = new Map([[0.90, 100]]);   // > STRAT_MAX_ENTRY_PRICE (0.85 from .env)
     eng.state.downAsks = new Map([[0.10, 100]]);
     eng.doPaperFill({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.state.paperBalance).toBe(50.0);
   });
 
@@ -78,7 +79,7 @@ describe('doPaperFill(BuyPair)', () => {
     eng.state.downAsks = new Map([[0.50, 100]]);
     eng.state.upAsks   = new Map([[0.40, 100]]);
     eng.doPaperFill({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });
-    const p = eng.state.paperPair!;
+    const p = eng.state.pair!;
     expect(p.mainSide).toBe('down');
     expect(p.mainEntryPrice).toBeCloseTo(0.50, 6);
     expect(p.oppEntryPrice).toBeNull();
@@ -106,13 +107,13 @@ describe('tryFillPendingOpp via flushOrderBook', () => {
 
   it('fills opp at oppLimit on the next flush when opp ask ≤ oppLimit', () => {
     // Pair already entered: main UP @ 0.50, oppEntryPrice=null. oppLimit = 0.46.
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 5 - 0.175;  // post-main-entry
     eng.state.downAsks = new Map([[0.40, 100]]);  // 0.40 ≤ 0.46 → fills at 0.46
     flush();
-    const p = eng.state.paperPair!;
+    const p = eng.state.pair!;
     expect(p.oppEntryPrice).toBeCloseTo(0.46, 6);
     // oppCost = 10 * 0.46 = 4.6; oppFee = 10 * 0.07 * 0.46 * 0.54 = 0.17388
     // balance = 44.825 − 4.6 − 0.17388 = 40.05112
@@ -120,29 +121,29 @@ describe('tryFillPendingOpp via flushOrderBook', () => {
   });
 
   it('does NOT fill opp when ask is above oppLimit; stays pending', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 44.825;
     eng.state.downAsks = new Map([[0.48, 100]]);  // 0.48 > 0.46 → skip
     flush();
-    expect(eng.state.paperPair!.oppEntryPrice).toBeNull();
+    expect(eng.state.pair!.oppEntryPrice).toBeNull();
     expect(eng.state.paperBalance).toBe(44.825);
   });
 
   it('idempotent: once opp is filled, subsequent flushes do not re-fill', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 40.05112;
     eng.state.downAsks = new Map([[0.20, 100]]);  // even cheaper — must NOT re-fill
     flush();
-    expect(eng.state.paperPair!.oppEntryPrice).toBeCloseTo(0.46, 6);
+    expect(eng.state.pair!.oppEntryPrice).toBeCloseTo(0.46, 6);
     expect(eng.state.paperBalance).toBe(40.05112);
   });
 
   it('fills later when opp ask drops to oppLimit after initial misses', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 44.825;
@@ -150,26 +151,26 @@ describe('tryFillPendingOpp via flushOrderBook', () => {
     // First flush: ask too high, no fill
     eng.state.downAsks = new Map([[0.49, 100]]);
     flush();
-    expect(eng.state.paperPair!.oppEntryPrice).toBeNull();
+    expect(eng.state.pair!.oppEntryPrice).toBeNull();
 
     // Second flush: ask drops to oppLimit, fill
     eng.state.downAsks = new Map([[0.46, 100]]);
     flush();
-    expect(eng.state.paperPair!.oppEntryPrice).toBeCloseTo(0.46, 6);
+    expect(eng.state.pair!.oppEntryPrice).toBeCloseTo(0.46, 6);
   });
 
   it('mirror DOWN: fills opp UP at oppLimit', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 44.825;
     eng.state.upAsks = new Map([[0.40, 100]]);
     flush();
-    expect(eng.state.paperPair!.oppEntryPrice).toBeCloseTo(0.46, 6);
+    expect(eng.state.pair!.oppEntryPrice).toBeCloseTo(0.46, 6);
   });
 
   it('no pair: no-op', () => {
-    eng.state.paperPair = null;
+    eng.state.pair = null;
     eng.state.downAsks = new Map([[0.10, 100]]);
     flush();
     expect(eng.state.paperBalance).toBe(50.0);
@@ -190,12 +191,12 @@ describe('doPaperFill(SellPair) — profit exit', () => {
   beforeEach(() => { eng = new BotEngine(); });
 
   it('worked example: main UP @ 0.50, opp @ 0.46 → sells main @ 0.65, opp @ 0.42', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.doPaperFill({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.42135, 4);
     expect(eng.state.paperBalance).toBeCloseTo((50 - 9.94888) + 10.37023, 3);
   });
@@ -206,12 +207,12 @@ describe('doPaperFill(SellPair) — profit exit', () => {
     // With main @ 0.80 (within 0.75 env max NOT — use artificial pair at 0.80):
     // Construct a pair directly (no fill guard) to test exit path
     // mainSell = 0.80 + 0.15 = 0.95; inverseCents = 100 − 95 = 5 < 8 → floor = 10c
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.80, oppEntryPrice: 0.16, sizeShares: 6.25,
     });
     eng.state.paperBalance = 50 - 6.1288;
     eng.doPaperFill({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // mainGross = 6.25*0.95=5.9375; mainFee=6.25*0.07*0.95*0.05=0.020781
     // oppGross  = 6.25*0.10=0.625;  oppFee =6.25*0.07*0.10*0.90=0.039375
     // proceeds  = 5.9375 − 0.020781 + 0.625 − 0.039375 = 6.502344
@@ -224,13 +225,13 @@ describe('doPaperFill(SellPair) — profit exit', () => {
   it('profit exit with no opp leg: only main contributes to proceeds', () => {
     // Use artificially created pair at entry 0.80 (above env maxEntryPrice but
     // existingPair bypasses the fill guard)
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.80, oppEntryPrice: null, sizeShares: 6.25,
     });
     // totalCost = STRAT_SIZE_USD + mainFee = 5 + 6.25*0.07*0.80*0.20 = 5.07
     eng.state.paperBalance = 50 - 5 - 0.07;
     eng.doPaperFill({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // mainSell = 0.95; mainGross 5.9375; mainFee 0.020781; proceeds = 5.916719
     // pnl = 5.916719 − 5.07 = 0.846719
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.8467, 4);
@@ -246,14 +247,14 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
   // emergencyMain = 0.52 (env); emergencyOpp = 0.52 (env, was 0.57 originally)
   it('emergency half-closes the pair when opp was held: main sold @ 0.52, opp pending sell @ 0.52', () => {
     // Entry: sizeShares=10, totalCost=9.94888
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
     // Pair stays open (half-closed) — opp must still be unwound.
-    expect(eng.state.paperPair).not.toBeNull();
-    const p = eng.state.paperPair!;
+    expect(eng.state.pair).not.toBeNull();
+    const p = eng.state.pair!;
     expect(p.mainExit).not.toBeNull();
     expect(p.mainExit!.sellPrice).toBeCloseTo(0.52, 6);
     expect(p.mainExit!.oppSellLimit).toBeCloseTo(0.52, 6);
@@ -263,13 +264,13 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
   });
 
   it('emergency with no opp leg closes the pair fully at the unhedged 30¢ price', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     // totalCost = 5 + 10*0.07*0.50*0.50 = 5.175
     eng.state.paperBalance = 50 - 5.175;
     eng.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // Unhedged emergency sells main at 30¢:
     // mainGross 10*0.30=3.00; mainFee 10*0.07*0.30*0.70=0.147
     // mainProceeds = 2.853; pnl = 2.853 − 5.175 = −2.322
@@ -284,33 +285,33 @@ describe('doPaperFill(SellPair) — resolution', () => {
 
   it('main UP wins: chainlinkPrice > target → main pays $1/sh, opp $0', () => {
     // Entry: main @ 0.50, opp @ 0.46, size = 10; totalCost = 9.94888
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.chainlinkPrice = 107_500;
     eng.state.targetPrice    = 107_400;
     eng.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // mainWon → proceeds = 10.0; pnl = 10.0 − 9.94888 = 0.05112
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.05112, 4);
   });
 
   it('main UP loses: chainlinkPrice < target → opp pays $1/sh, main $0', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.chainlinkPrice = 107_300;
     eng.state.targetPrice    = 107_400;
     eng.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // oppWon → proceeds = 10.0; pnl = 10.0 − 9.94888 = 0.05112
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.05112, 4);
   });
 
   it('main UP loses with no opp leg: total loss of entry cost', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     // totalCost = 5 + 0.175 = 5.175
@@ -323,7 +324,7 @@ describe('doPaperFill(SellPair) — resolution', () => {
   });
 
   it('fallback to btcPrice when chainlinkPrice is 0', () => {
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
@@ -331,14 +332,14 @@ describe('doPaperFill(SellPair) — resolution', () => {
     eng.state.btcPrice    = 107_300;
     eng.state.targetPrice = 107_400;
     eng.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // ref = btcPrice = 107_300 < target → upWon=false → mainSide='down' wins
     // proceeds = 10.0; pnl = 10.0 − 9.94888 = 0.05112
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.05112, 4);
   });
 
   it('does nothing when no pair held', () => {
-    eng.state.paperPair = null;
+    eng.state.pair = null;
     eng.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
     expect(eng.state.paperRealizedPnl).toBe(0);
     expect(eng.state.paperBalance).toBe(50.0);
@@ -358,10 +359,10 @@ describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
     eng.state.upAsks   = new Map([[0.50, 100]]);
     eng.state.downAsks = new Map([[0.40, 100]]);
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.inFlight.has('pair')).toBe(true);
     vi.advanceTimersByTime(250);
-    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
     expect(eng.inFlight.has('pair')).toBe(false);
   });
 
@@ -371,16 +372,16 @@ describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up',   trigger: 'strat_a' });
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });  // dropped
     vi.advanceTimersByTime(250);
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainSide).toBe('up');
-    expect(eng.state.paperPair!.trigger).toBe('strat_a');
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainSide).toBe('up');
+    expect(eng.state.pair!.trigger).toBe('strat_a');
   });
 
   it('skips buy when balance insufficient', () => {
     eng.state.upAsks = new Map([[0.50, 100]]);
     eng.state.paperBalance = 1.0;
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.inFlight.has('pair')).toBe(false);
     expect(eng.state.paperBalance).toBe(1.0);
   });
@@ -405,31 +406,31 @@ describe('checkPaperExits via flushOrderBook', () => {
   it('profit exit fires when main bid >= entry + deltaMain (0.15)', () => {
     setMarket(eng, 1_000_000_000 + 200);
     // existingPair: mainEntryPrice=0.50 → sellMainLimit = 0.50 + 0.15 = 0.65
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.upBids = new Map([[0.65, 100]]);   // exactly at sellMainLimit
     trigger();
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.42135, 4);
   });
 
   it('profit exit does not fire below threshold', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.upBids = new Map([[0.64, 100]]);   // < 0.65
     trigger();
-    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
   it('emergency exit half-closes pair on main bid <= 0.52; opp polls then closes pair at 0.52', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
@@ -439,15 +440,15 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.targetPrice = 73_400;
     trigger();
     // After emergency: pair is half-closed (main sold, opp pending).
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).not.toBeNull();
     expect(eng.state.paperRealizedPnl).toBe(0);
 
     // Opp bid rises to the limit → next flush fills opp sell at 0.52 and closes the pair.
     eng.state.downBids = new Map([[0.52, 100]]);
     eng.markOrderBookDirty();
     vi.advanceTimersByTime(100);
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // totalProceeds = 5.02528 + 5.02528 = 10.05056; pnl = 10.05056 − 9.94888 ≈ 0.10168
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.1017, 3);
   });
@@ -455,7 +456,7 @@ describe('checkPaperExits via flushOrderBook', () => {
   it('unhedged main-only pair: emergency fires at the wider 30c threshold (not 52c)', () => {
     // Strategy.md §2.2-2: unhedged pairs use a 30c limit, not 52c.
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 5.175;
@@ -465,13 +466,13 @@ describe('checkPaperExits via flushOrderBook', () => {
     // At 0.51, bid is well ABOVE the 30c unhedged threshold → no emergency.
     eng.state.upBids = new Map([[0.51, 100]]);
     trigger();
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit).toBeNull();
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).toBeNull();
 
     // Bid crashes to 0.29 (below 30c) → emergency fires; pair closes fully.
     eng.state.upBids = new Map([[0.29, 100]]);
     trigger();
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // mainGross = 10*0.30 = 3.00; mainFee = 10*0.07*0.30*0.70 = 0.147
     // mainProceeds = 2.853; totalCost = 5.175 → pnl ≈ -2.322
     expect(eng.state.paperRealizedPnl).toBeCloseTo(-2.322, 3);
@@ -482,7 +483,7 @@ describe('checkPaperExits via flushOrderBook', () => {
     // 0.52, but BTC is still BELOW target (thesis still valid). Pre-gate
     // behavior would emergency here and book a loss; gated behavior holds.
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
     });
     eng.state.paperBalance = 50 - 9.0;
@@ -491,14 +492,14 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.targetPrice = 73_400;               // → DOWN thesis still valid
     trigger();
     // Pair STAYS OPEN — emergency did NOT fire.
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit).toBeNull();
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).toBeNull();
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
   it('direction gate: emergency DOES fire when bid ≤ 0.52 AND thesis reversed', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
     });
     eng.state.paperBalance = 50 - 9.0;
@@ -507,13 +508,13 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.targetPrice = 73_400;
     trigger();
     // Emergency fires — pair is now half-closed.
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).not.toBeNull();
   });
 
   it('direction gate: no emergency when target unknown (target = 0)', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
     });
     eng.state.paperBalance = 50 - 9.0;
@@ -521,12 +522,12 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.btcPrice    = 73_500;
     eng.state.targetPrice = 0;                    // unknown → gate refuses to fire
     trigger();
-    expect(eng.state.paperPair!.mainExit).toBeNull();
+    expect(eng.state.pair!.mainExit).toBeNull();
   });
 
   it('unhedged main: 0.51 → 0.31 bid stays in the no-action zone (above 30c threshold)', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.71, oppEntryPrice: null, sizeShares: 7.04,
     });
     eng.state.paperBalance = 50 - 5.10;
@@ -536,13 +537,13 @@ describe('checkPaperExits via flushOrderBook', () => {
     // → pair holds through this dip.
     eng.state.downBids = new Map([[0.31, 100]]);
     trigger();
-    expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit).toBeNull();
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).toBeNull();
   });
 
   it('unhedged main: profit exit STILL fires when main bid rises to entry + delta', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'down', mainEntryPrice: 0.71, oppEntryPrice: null, sizeShares: 7.04,
     });
     eng.state.paperBalance = 50 - 5.10;
@@ -551,26 +552,26 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.btcPrice    = 73_300;
     eng.state.targetPrice = 73_400;
     trigger();
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     expect(eng.state.paperRealizedPnl).toBeGreaterThan(0);
   });
 
   it('no-op zone: bid between 0.51 and 0.64 → hold', () => {
     setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.upBids = new Map([[0.57, 100]]);
     trigger();
-    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
   });
 
   it('does nothing when no pair held', () => {
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.upBids = new Map([[0.99, 100]]);
     trigger();
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
   });
 
   it('warmup blocks trades for the first 300s after start', () => {
@@ -582,12 +583,12 @@ describe('checkPaperExits via flushOrderBook', () => {
     vi.advanceTimersByTime(100_000);                  // t=100s — still in warmup
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
 
     vi.advanceTimersByTime(201_000);                  // t=301s — past warmup
     eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
-    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();
   });
 });
 
@@ -598,7 +599,7 @@ describe('onMarketRotation settles the pair via resolution', () => {
 
   it('settles main-wins on rotation', async () => {
     // Entry: main @ 0.50, opp @ 0.46, size = 10; totalCost = 9.94888
-    eng.state.paperPair = existingPair({
+    eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 9.94888;
@@ -609,7 +610,7 @@ describe('onMarketRotation settles the pair via resolution', () => {
       upToken: '0xup2', downToken: '0xdown2',
       endTs: 1_000_000_000 + 300, upPrice: 0.5, downPrice: 0.5,
     });
-    expect(eng.state.paperPair).toBeNull();
+    expect(eng.state.pair).toBeNull();
     // mainWon → proceeds = 10.0; pnl = 10.0 − 9.94888 = 0.05112
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.05112, 4);
   });

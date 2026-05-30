@@ -63,7 +63,7 @@ function freshState(): EngineState {
     balance: -1, portfolioVal: 0,
     positions: [], openOrders: [],
     last10Prices: [],
-    paperPair: null,
+    pair: null,
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     paperRealizedPnl: 0,
     paperBalance: STRAT_INITIAL_BALANCE,
@@ -232,7 +232,7 @@ export class BotEngine {
 
     // Restore persisted histories + cumulative paper state so a bot restart
     // doesn't reset the charts or the running balance. Only the rolling
-    // histories and cumulative PnL/balance are restored — paperPair, market,
+    // histories and cumulative PnL/balance are restored — pair, market,
     // order book, target etc. start fresh and re-populate from live events.
     const persisted = loadPersistedState();
     if (persisted) {
@@ -316,18 +316,18 @@ export class BotEngine {
       latency_ms: STRAT_CFG.latencyMs,
       balance: s.paperBalance,
       realized_pnl: s.paperRealizedPnl,
-      paper_pair: s.paperPair === null ? null : {
-        main_side: s.paperPair.mainSide,
-        main_entry_price: s.paperPair.mainEntryPrice,
-        opp_entry_price: s.paperPair.oppEntryPrice,
-        size_shares: s.paperPair.sizeShares,
-        entry_ts: s.paperPair.entryTs,
-        trigger: s.paperPair.trigger,
-        main_exit: s.paperPair.mainExit === null ? null : {
-          sell_price:     s.paperPair.mainExit.sellPrice,
-          proceeds:       s.paperPair.mainExit.proceeds,
-          opp_sell_limit: s.paperPair.mainExit.oppSellLimit,
-          ts:             s.paperPair.mainExit.ts,
+      paper_pair: s.pair === null ? null : {
+        main_side: s.pair.mainSide,
+        main_entry_price: s.pair.mainEntryPrice,
+        opp_entry_price: s.pair.oppEntryPrice,
+        size_shares: s.pair.sizeShares,
+        entry_ts: s.pair.entryTs,
+        trigger: s.pair.trigger,
+        main_exit: s.pair.mainExit === null ? null : {
+          sell_price:     s.pair.mainExit.sellPrice,
+          proceeds:       s.pair.mainExit.proceeds,
+          opp_sell_limit: s.pair.mainExit.oppSellLimit,
+          ts:             s.pair.mainExit.ts,
         },
       },
     };
@@ -554,7 +554,7 @@ export class BotEngine {
    * further opp-buy attempts.
    */
   private tryFillPendingOpp(): void {
-    const p = this.state.paperPair;
+    const p = this.state.pair;
     if (p === null) return;
     if (p.oppEntryPrice !== null) return;
     if (p.mainExit !== null) return;     // pair is being closed; no more opp buys
@@ -576,7 +576,7 @@ export class BotEngine {
     const oppCost = p.sizeShares * oppLimit;
     const oppFee  = this.takerFee(p.sizeShares, oppLimit);
     this.state.paperBalance -= (oppCost + oppFee);
-    this.state.paperPair = { ...p, oppEntryPrice: oppLimit };
+    this.state.pair = { ...p, oppEntryPrice: oppLimit };
 
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
     const oppSideUpper = oppSide.toUpperCase();
@@ -597,7 +597,7 @@ export class BotEngine {
    * tryFillPendingOpp on the buy side.
    */
   private tryFillPendingOppSell(): void {
-    const p = this.state.paperPair;
+    const p = this.state.pair;
     if (p === null) return;
     if (p.mainExit === null) return;        // pair is fully open, not half-closed
     if (p.oppEntryPrice === null) return;   // defensive — shouldn't happen here
@@ -636,7 +636,7 @@ export class BotEngine {
     this.state.paperBalance     += oppProceeds;
     this.state.paperRealizedPnl += pnl;
     this.recordPnlPoint();
-    this.state.paperPair = null;
+    this.state.pair = null;
 
     const heldFor = (Date.now() / 1000) - p.mainExit.ts;
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
@@ -663,8 +663,8 @@ export class BotEngine {
   private checkPaperExits(): void {
     const s = this.state;
     if (s.market === null) return;
-    if (s.paperPair === null) return;
-    if (s.paperPair.mainExit !== null) return;   // half-closed, opp polling owns it
+    if (s.pair === null) return;
+    if (s.pair.mainExit !== null) return;   // half-closed, opp polling owns it
 
     // Hold-to-resolution gate: inside the last N seconds of the window, don't
     // sell anything — just let resolution decide. Settlement at rotation
@@ -676,7 +676,7 @@ export class BotEngine {
       let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
     };
 
-    const p = s.paperPair;
+    const p = s.pair;
     const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
     if (mainBids.size === 0) return;
 
@@ -714,7 +714,7 @@ export class BotEngine {
   }
 
   broadcastStrategyState(): void {
-    const p = this.state.paperPair;
+    const p = this.state.pair;
     this.broadcast({
       type: 'strategy',
       ts: Date.now() / 1000,
@@ -857,10 +857,11 @@ export class BotEngine {
       // (called from flushOrderBook on every book update) handles the fill once
       // the market moves and opp ask drops to ≤ oppLimit.
       this.state.paperBalance -= (STRAT_CFG.sizeUsd + mainFee);
-      this.state.paperPair = {
+      this.state.pair = {
         mainSide: a.mainSide, mainEntryPrice, oppEntryPrice: null,
         sizeShares, entryTs: now, trigger: a.trigger,
         mainExit: null,
+        mode: 'paper',
       };
       this.log('strategy',
         `Paper BuyPair main ${a.mainSide.toUpperCase()} @ ${mainEntryPrice.toFixed(4)} ` +
@@ -872,7 +873,7 @@ export class BotEngine {
     }
 
     if (a.kind === 'SellPair') {
-      const p = this.state.paperPair;
+      const p = this.state.pair;
       if (p === null) return;
 
       if (a.reason === 'resolution') {
@@ -899,7 +900,7 @@ export class BotEngine {
         this.state.paperBalance     += settlementProceeds;
         this.state.paperRealizedPnl += pnl;
         this.recordPnlPoint();
-        this.state.paperPair = null;
+        this.state.pair = null;
         const sign = pnl >= 0 ? '+' : '';
         const cum = this.state.paperRealizedPnl;
         const cumSign = cum >= 0 ? '+' : '';
@@ -945,7 +946,7 @@ export class BotEngine {
         const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
         if (oppHeld) {
           const oppSellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
-          this.state.paperPair = {
+          this.state.pair = {
             ...p,
             mainExit: {
               sellPrice:    mainSellPrice,
@@ -966,7 +967,7 @@ export class BotEngine {
           const pnl        = mainProceeds - totalCost;
           this.state.paperRealizedPnl += pnl;
           this.recordPnlPoint();
-          this.state.paperPair = null;
+          this.state.pair = null;
           const sign = pnl >= 0 ? '+' : '';
           const cum = this.state.paperRealizedPnl;
           const cumSign = cum >= 0 ? '+' : '';
@@ -1012,7 +1013,7 @@ export class BotEngine {
       // Stamp the profit-exit time so computeActions can enforce the post-
       // profit cooldown (Strategy.md line 74).
       this.state.lastProfitExitTs = now;
-      this.state.paperPair = null;
+      this.state.pair = null;
       const sign = pnl >= 0 ? '+' : '';
       const cum = this.state.paperRealizedPnl;
       const cumSign = cum >= 0 ? '+' : '';
@@ -1049,7 +1050,7 @@ export class BotEngine {
     // Flush held paper positions at the current best bid (held-to-resolution
     // simulation). Sync — no latency wait — because by rotation time the
     // market has already resolved.
-    if (this.state.paperPair !== null) {
+    if (this.state.pair !== null) {
       this.doPaperFill({ kind: 'SellPair', reason: 'resolution' });
     }
 

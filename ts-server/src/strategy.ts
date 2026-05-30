@@ -20,7 +20,7 @@ export type EngineStateForStrategy = {
   upBids:   Map<number, number>;
   downAsks: Map<number, number>;
   downBids: Map<number, number>;
-  paperPair: PaperPair | null;
+  pair: PaperPair | null;
   btcAboveBandSince: number;
   btcBelowBandSince: number;
   market: BtcMarket | null;
@@ -52,7 +52,7 @@ function maxKey(m: Map<number, number>): number {
 // Virus Checked
 export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now: number): Action[] {
   if (state.market === null) return [];
-  if (state.paperPair !== null) return [];      // single-pair invariant
+  if (state.pair !== null) return [];      // single-pair invariant
   // Post-profit cooldown — Strategy.md line 74. After a winning sell, block
   // new entries for cfg.profitCooldownSeconds. Prevents whipsaw re-entry.
   if (state.lastProfitExitTs > 0 && now - state.lastProfitExitTs < cfg.profitCooldownSeconds) return [];
