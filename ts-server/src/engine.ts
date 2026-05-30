@@ -128,10 +128,11 @@ export class BotEngine {
   clob: ClobClient | null = null;
 
   /** public for executor access */
-  readonly paperExecutor: PaperExecutor = new PaperExecutor(this);
-  // RealExecutor wired in Task 10. Placeholder forwards to PaperExecutor.
+  paperExecutor: PaperExecutor = new PaperExecutor(this);
+  // RealExecutor is wired in start() via dynamic import to avoid circular-import
+  // at module-init time. Tests override this directly.
   /** public for executor access */
-  realExecutor: IExecutor = new PaperExecutor(this);
+  realExecutor: IExecutor = this.paperExecutor;
 
   private readonly subscribers: SubscriberQueue<WireEvent>[] = [];
   private readonly logBuffer: WireLogEntry[] = [];
@@ -239,6 +240,12 @@ export class BotEngine {
 
   async start(spawnWorkers: (engine: BotEngine, signal: AbortSignal) => Promise<void>[]): Promise<void> {
     this.startedAt = Date.now() / 1000;
+
+    // Construct executors here so the file doesn't depend on executor-real
+    // at module-init time (avoids circular import vs RealExecutor → BotEngine).
+    const { RealExecutor } = await import('./executor-real.js');
+    this.paperExecutor = new PaperExecutor(this);
+    this.realExecutor  = new RealExecutor(this);
 
     // Restore persisted histories + cumulative paper state so a bot restart
     // doesn't reset the charts or the running balance. Only the rolling

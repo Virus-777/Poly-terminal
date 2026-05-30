@@ -84,3 +84,51 @@ describe('RealExecutor.applyAction(BuyPair)', () => {
     expect(eng.state.pair).toBeNull();
   });
 });
+
+describe('RealExecutor.applyAction(SellPair)', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('profit: posts the cached profitMain + profitOpp via postOrders batch', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    // Simulate that opp BUY filled (tracker would normally do this).
+    eng.state.pair!.oppEntryPrice = 0.30;
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(clob.postOrders).toHaveBeenCalled();
+    const args = clob.postOrders.mock.calls[0][0] as any[];
+    expect(args).toHaveLength(2);
+    expect(args.every(a => a.orderType === 'GTC')).toBe(true);
+  });
+
+  it('emergency (hedged): signs fresh main FAK with current best-bid cap, posts pre-signed emergencyOpp', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    // Best-bid for main collapsed
+    eng.state.upBids = new Map([[0.52, 50]]);
+    clob.createMarketOrder.mockClear();
+    clob.postOrder.mockClear();
+    clob.postOrder.mockResolvedValueOnce({ success: true, orderID: 'em', status: 'matched', makingAmount: '9', takingAmount: '4.68', errorMsg: '' });
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
+    expect(clob.createMarketOrder).toHaveBeenCalled();   // fresh main FAK signed
+    expect(clob.postOrder).toHaveBeenCalled();           // emergencyOpp posted
+    const p = eng.state.pair!;
+    expect(p.mainExit).not.toBeNull();
+  });
+
+  it('resolution: no SDK calls; realRealizedPnl accumulates, pair cleared', async () => {
+    const { eng, clob } = setupEngine();
+    eng.state.targetPrice = 100000;
+    eng.state.chainlinkPrice = 100500;  // up wins
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    const beforePnl = eng.state.realRealizedPnl;
+    clob.postOrder.mockClear();
+    clob.postOrders.mockClear();
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'resolution' });
+    expect(clob.postOrder).not.toHaveBeenCalled();
+    expect(clob.postOrders).not.toHaveBeenCalled();
+    expect(eng.state.pair).toBeNull();
+    expect(eng.state.realRealizedPnl).not.toBe(beforePnl);
+  });
+});

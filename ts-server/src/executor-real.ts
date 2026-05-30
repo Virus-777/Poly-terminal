@@ -25,12 +25,143 @@ export class RealExecutor implements IExecutor {
     }
     if (this.engine.inFlight.has('pair')) return;
     if (a.kind === 'BuyPair') return this.buyPair(a);
-    // SellPair branches go in Task 10
-    return;
+    return this.sellPair(a);
   }
 
   async onRotation(): Promise<void> {
-    // Implemented in Task 10
+    if (this.engine.state.pair === null) return;
+    if (this.engine.state.pair.mode !== 'real') return;
+    await this.sellPair({ kind: 'SellPair', reason: 'resolution' });
+  }
+
+  private async sellPair(
+    a: Extract<Action, { kind: 'SellPair' }>,
+  ): Promise<void> {
+    const s = this.engine.state;
+    const p = s.pair;
+    if (p === null) return;
+
+    if (a.reason === 'resolution') {
+      // Mirror PaperExecutor.doPaperFill('resolution') but realize into
+      // realRealizedPnl. No SDK calls — settlement is automatic.
+      const ref = s.chainlinkPrice > 0 ? s.chainlinkPrice : s.btcPrice;
+      const upWon = ref > s.targetPrice;
+      const mainWon = (p.mainSide === 'up') === upWon;
+      const oppHeld = p.oppEntryPrice !== null;
+      const halfClosed = p.mainExit !== null;
+      const mainPayout = (!halfClosed && mainWon) ? p.sizeShares : 0;
+      const oppWon = oppHeld && !mainWon;
+      const oppPayout = oppWon ? p.sizeShares : 0;
+      const settlementProceeds = mainPayout + oppPayout;
+      // Real-mode PnL recomputed against the actual main fill; no taker fee
+      // model here (real fees come out of SDK balance directly).
+      const totalCost = p.mainEntryPrice * p.sizeShares + (oppHeld
+        ? (p.oppEntryPrice as number) * p.sizeShares : 0);
+      const totalProceeds = (halfClosed ? (p.mainExit as NonNullable<typeof p.mainExit>).proceeds : 0) + settlementProceeds;
+      const pnl = totalProceeds - totalCost;
+      s.realRealizedPnl += pnl;
+      s.lastProfitExitTs = pnl > 0 ? Date.now() / 1000 : s.lastProfitExitTs;
+      this.engine.recordPnlPoint();
+      this.engine.log('strategy',
+        `Real resolution: main ${mainWon ? 'WON' : 'LOST'} ref ${ref.toFixed(2)} vs ` +
+        `target ${s.targetPrice.toFixed(2)} pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
+        `cum $${s.realRealizedPnl.toFixed(2)}`);
+      if (!halfClosed) {
+        this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
+      }
+      if (oppHeld) {
+        const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+        this.engine.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
+      }
+      s.pair = null;
+      if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
+      this.engine.broadcastStrategyState();
+      return;
+    }
+
+    if (a.reason === 'profit') {
+      if (this.pipeline === null) {
+        this.engine.log('strategy', 'Real profit exit: pipeline empty — pair was not real-entered', 'warn');
+        return;
+      }
+      const profitMain = this.pipeline.getSigned('profitMain');
+      const profitOpp  = this.pipeline.getSigned('profitOpp');
+      const oppHeld = p.oppEntryPrice !== null;
+      if (!profitMain) {
+        this.engine.log('strategy', 'Real profit exit: profitMain not pre-signed; skipping', 'warn');
+        return;
+      }
+      this.engine.inFlight.set('pair', a);
+      try {
+        const batch = oppHeld && profitOpp
+          ? [{ order: profitMain, orderType: OrderType.GTC },
+             { order: profitOpp,  orderType: OrderType.GTC }]
+          : [{ order: profitMain, orderType: OrderType.GTC }];
+        const resp = await this.engine.clob!.postOrders(batch as any);
+        this.engine.log('strategy',
+          `Real profit exit posted: ${oppHeld ? 'main+opp' : 'main only'} ` +
+          `(resp ${JSON.stringify(resp).slice(0, 80)})`);
+        // pair state stays until real-fill-tracker observes the fills.
+      } finally {
+        this.engine.inFlight.delete('pair');
+      }
+      return;
+    }
+
+    if (a.reason === 'emergency') {
+      this.engine.inFlight.set('pair', a);
+      try {
+        const oppHeld = p.oppEntryPrice !== null;
+        const mainSellCents = oppHeld
+          ? STRAT_CFG.hedgeEmergencyMain
+          : STRAT_CFG.unhedgedEmergencyMain;
+        const mainSellPrice = mainSellCents / 100;
+        const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
+        let bestBid = 0;
+        for (const k of mainBids.keys()) if (k > bestBid) bestBid = k;
+        // FAK SELL: amount = shares; price = worst-price floor (lowest acceptable).
+        const sellCap = Math.max(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
+        const mainToken = p.mainSide === 'up' ? s.market!.upToken : s.market!.downToken;
+        const freshMain = await this.engine.clob!.createMarketOrder({
+          tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
+          orderType: OrderType.FAK,
+        } as any);
+        const mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
+        const filledShares = Number(mainResp.makingAmount ?? 0);
+        const proceeds = Number(mainResp.takingAmount ?? 0);
+        const actualSellPrice = filledShares > 0 ? proceeds / filledShares : sellCap;
+        p.mainExit = {
+          sellPrice: actualSellPrice,
+          proceeds,
+          oppSellLimit: STRAT_CFG.hedgeEmergencyOpp / 100,
+          ts: Date.now() / 1000,
+        };
+        this.engine.log('strategy',
+          `Real emergency main ${p.mainSide.toUpperCase()} sold ${filledShares.toFixed(2)}sh ` +
+          `@ ${actualSellPrice.toFixed(4)} proceeds $${proceeds.toFixed(2)}`);
+        this.engine.broadcastTrade(p.mainSide, 'sell', actualSellPrice, 'emergency');
+
+        if (oppHeld && this.pipeline) {
+          const emergencyOpp = this.pipeline.getSigned('emergencyOpp');
+          if (emergencyOpp) {
+            const oppResp = await this.engine.clob!.postOrder(emergencyOpp, OrderType.GTC);
+            p.emergencyOppOrderID = String(oppResp.orderID ?? '');
+          }
+        } else if (!oppHeld) {
+          // No opp held — pair closes outright, realize PnL.
+          const cost = p.mainEntryPrice * p.sizeShares;
+          const pnl = proceeds - cost;
+          s.realRealizedPnl += pnl;
+          this.engine.recordPnlPoint();
+          s.pair = null;
+          if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
+        }
+        this.engine.broadcastStrategyState();
+      } finally {
+        this.engine.inFlight.delete('pair');
+      }
+      return;
+    }
   }
 
   onOrderBookFlush(): void {
