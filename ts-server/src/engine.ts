@@ -12,7 +12,7 @@ const __dirname = dirname(__filename);
 // Both src/ (tsx) and dist/ (compiled) sit one level under ts-server/, so
 // `../logs` always lands at ts-server/logs.
 const LOG_DIR = resolve(__dirname, '../logs');
-import type { BtcMarket, Position, OpenOrder, PaperPair } from './models.js';
+import type { BtcMarket, Position, OpenOrder } from './models.js';
 import type { EngineStateForStrategy, Action } from './strategy.js';
 import { SubscriberQueue } from './util/pubsub.js';
 import { makeDeferred, type Deferred } from './util/deferred.js';
@@ -688,10 +688,6 @@ export class BotEngine {
   /** Public for tests + worker. Delegates to the routed executor. */
   applyAction(a: Action): Promise<void> {
     return selectExecutor(this, a).applyAction(a);
-  }
-  /** @deprecated alias for the rename rollout — tests still call this. */
-  applyPaperAction(a: Action): Promise<void> {
-    return this.applyAction(a);
   }
 
   async onMarketRotation(market: BtcMarket): Promise<void> {

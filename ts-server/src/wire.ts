@@ -70,8 +70,6 @@ export type WirePair = {
   emergency_opp_order_id?: string;
 };
 
-/** @deprecated alias kept while frontend migrates. */
-export type WirePaperPair = WirePair;
 
 export type WireStrategy = {
   enabled: boolean;

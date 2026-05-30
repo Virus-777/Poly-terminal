@@ -1,4 +1,4 @@
-import type { BtcMarket, PaperPair } from './models.js';
+import type { BtcMarket, Pair } from './models.js';
 import type { StratCfg } from './config.js';
 export type { StratCfg };
 
@@ -20,7 +20,7 @@ export type EngineStateForStrategy = {
   upBids:   Map<number, number>;
   downAsks: Map<number, number>;
   downBids: Map<number, number>;
-  pair: PaperPair | null;
+  pair: Pair | null;
   btcAboveBandSince: number;
   btcBelowBandSince: number;
   market: BtcMarket | null;

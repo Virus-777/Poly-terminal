@@ -4,7 +4,7 @@ import {
   type EngineStateForStrategy,
   type StratCfg,
 } from '../src/strategy.js';
-import type { PaperPair } from '../src/models.js';
+import type { Pair } from '../src/models.js';
 
 function defaultCfg(): StratCfg {
   return {
@@ -39,7 +39,7 @@ function stateForWindow(opts: {
   last10?: number[];
   upAsks?: Record<number, number>; upBids?: Record<number, number>;
   downAsks?: Record<number, number>; downBids?: Record<number, number>;
-  pair?: PaperPair | null;
+  pair?: Pair | null;
   btcAboveBandSince?: number;
   btcBelowBandSince?: number;
   endTs?: number;
@@ -66,7 +66,7 @@ function stateForWindow(opts: {
   return s;
 }
 
-function pair(mainSide: 'up' | 'down'): PaperPair {
+function pair(mainSide: 'up' | 'down'): Pair {
   return {
     mainSide, mainEntryPrice: 0.50, oppEntryPrice: 0.45,
     sizeShares: 10, entryTs: 999_999, trigger: 'strat_a',

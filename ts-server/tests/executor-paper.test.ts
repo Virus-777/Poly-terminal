@@ -374,8 +374,8 @@ describe('doPaperFill(SellPair) — resolution', () => {
   });
 });
 
-// ── applyPaperAction latency + dedupe ────────────────────────────────────────
-describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
+// ── applyAction latency + dedupe ────────────────────────────────────────
+describe('applyAction(BuyPair) — latency + dedupe', () => {
   let eng: BotEngine;
   beforeEach(() => {
     vi.useFakeTimers();
@@ -386,7 +386,7 @@ describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
   it('schedules fill after latency, marks pair in-flight', () => {
     eng.state.upAsks   = new Map([[0.50, 100]]);
     eng.state.downAsks = new Map([[0.40, 100]]);
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     expect(eng.state.pair).toBeNull();
     expect(eng.inFlight.has('pair')).toBe(true);
     vi.advanceTimersByTime(250);
@@ -397,8 +397,8 @@ describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
   it('dedupes during latency window', () => {
     eng.state.upAsks   = new Map([[0.50, 100]]);
     eng.state.downAsks = new Map([[0.40, 100]]);
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up',   trigger: 'strat_a' });
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });  // dropped
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'up',   trigger: 'strat_a' });
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });  // dropped
     vi.advanceTimersByTime(250);
     expect(eng.state.pair).not.toBeNull();
     expect(eng.state.pair!.mainSide).toBe('up');
@@ -408,7 +408,7 @@ describe('applyPaperAction(BuyPair) — latency + dedupe', () => {
   it('skips buy when balance insufficient', () => {
     eng.state.upAsks = new Map([[0.50, 100]]);
     eng.state.paperBalance = 1.0;
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     expect(eng.state.pair).toBeNull();
     expect(eng.inFlight.has('pair')).toBe(false);
     expect(eng.state.paperBalance).toBe(1.0);
@@ -609,12 +609,12 @@ describe('checkPaperExits via flushOrderBook', () => {
     eng.state.downAsks = new Map([[0.40, 100]]);
 
     vi.advanceTimersByTime(100_000);                  // t=100s — still in warmup
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
     expect(eng.state.pair).toBeNull();
 
     vi.advanceTimersByTime(201_000);                  // t=301s — past warmup
-    eng.applyPaperAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
     expect(eng.state.pair).not.toBeNull();
   });

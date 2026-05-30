@@ -8,8 +8,7 @@ export class PaperExecutor implements IExecutor {
 
   async applyAction(a: Action): Promise<void> {
     // Warmup gate: block every trade path for the first WARMUP_SECONDS after
-    // start. Skipped when startedAt is 0 (engine never started, e.g. unit
-    // tests that drive applyPaperAction directly).
+    // start. Skipped when startedAt is 0 (engine never started, e.g. unit tests).
     if (this.engine.startedAt > 0 && this.engine.uptimeSeconds < (this.engine.constructor as typeof BotEngine).WARMUP_SECONDS) {
       if (!this.engine.warmupLogged) {
         this.engine.warmupLogged = true;

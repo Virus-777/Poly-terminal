@@ -61,8 +61,6 @@ export type Pair = {
   emergencyOppOrderID?: string;
 };
 
-/** @deprecated Kept as an alias during rollout; remove after frontend rename lands. */
-export type PaperPair = Pair;
 
 // ── Computed helpers (mirror Python @property pnl / pnl_pct) ─────────────────
 export const positionPnl = (p: Position): number => p.size * (p.curPrice - p.avgPrice);
