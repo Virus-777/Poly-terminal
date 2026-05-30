@@ -244,7 +244,8 @@ export class BotEngine {
       this.state.tradeEvents     = persisted.tradeEvents;
       this.state.paperBalance    = persisted.paperBalance;
       this.state.paperRealizedPnl = persisted.paperRealizedPnl;
-      this.state.lastProfitExitTs = persisted.lastProfitExitTs ?? 0;
+      this.state.lastProfitExitTs  = persisted.lastProfitExitTs ?? 0;
+      this.state.realRealizedPnl   = persisted.realRealizedPnl ?? 0;
       const ageSec = Date.now() / 1000 - persisted.savedAt;
       this.log('engine',
         `Restored persisted state (saved ${ageSec.toFixed(0)}s ago): ` +
@@ -252,7 +253,8 @@ export class BotEngine {
         `marketRotations=${persisted.marketRotations.length} ` +
         `pnlHistory=${persisted.pnlHistory.length} ` +
         `tradeEvents=${persisted.tradeEvents.length} ` +
-        `bal=$${persisted.paperBalance.toFixed(2)} pnl=$${persisted.paperRealizedPnl.toFixed(2)}`);
+        `bal=$${persisted.paperBalance.toFixed(2)} pnl=$${persisted.paperRealizedPnl.toFixed(2)} ` +
+        `realRealizedPnl=$${persisted.realRealizedPnl.toFixed(2)}`);
     }
 
     this.workerPromises = spawnWorkers(this, this.aborter.signal);
@@ -288,6 +290,7 @@ export class BotEngine {
       paperBalance:     this.state.paperBalance,
       paperRealizedPnl: this.state.paperRealizedPnl,
       lastProfitExitTs: this.state.lastProfitExitTs,
+      realRealizedPnl:  this.state.realRealizedPnl,
     });
   }
 

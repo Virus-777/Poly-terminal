@@ -30,6 +30,7 @@ export type PersistedState = {
   paperBalance:     number;
   paperRealizedPnl: number;
   lastProfitExitTs: number;
+  realRealizedPnl:  number;
 };
 
 /**
@@ -45,6 +46,7 @@ export function loadPersistedState(): PersistedState | null {
     if (parsed.schemaVersion !== SCHEMA_VERSION) return null;
     if (typeof parsed.savedAt !== 'number') return null;
     if (Date.now() / 1000 - parsed.savedAt > MAX_AGE_SECONDS) return null;
+    if (typeof parsed.realRealizedPnl !== 'number') parsed.realRealizedPnl = 0;
     return parsed;
   } catch {
     return null;
