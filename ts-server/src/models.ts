@@ -31,7 +31,7 @@ export type OpenOrder = {
   createdAt: string;
 };
 
-export type PaperPair = {
+export type Pair = {
   mainSide: 'up' | 'down';
   mainEntryPrice: number;
   oppEntryPrice: number | null;
@@ -49,7 +49,20 @@ export type PaperPair = {
     oppSellLimit: number;
     ts:           number;
   } | null;
+  // Frozen at BuyPair time. Determines which executor handles exits even
+  // after the live STRAT_CFG.paperMode toggle has flipped.
+  mode: 'paper' | 'real';
+  // Real-mode SDK tracking. Populated by RealExecutor / real-fill-tracker.
+  // All undefined in paper mode.
+  mainOrderID?: string;
+  oppOrderID?: string;
+  profitMainOrderID?: string;
+  profitOppOrderID?: string;
+  emergencyOppOrderID?: string;
 };
+
+/** @deprecated Kept as an alias during rollout; remove after frontend rename lands. */
+export type PaperPair = Pair;
 
 // ── Computed helpers (mirror Python @property pnl / pnl_pct) ─────────────────
 export const positionPnl = (p: Position): number => p.size * (p.curPrice - p.avgPrice);
