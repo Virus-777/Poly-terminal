@@ -61,6 +61,11 @@ export type StratCfg = {
   // Master enable. 0 = strategy worker skips every tick (bot is dormant but
   // engine + UI keep running). Toggleable live.
   enabled: boolean;
+  // Paper / real toggle. true = simulate fills locally; false = route real
+  // orders via @polymarket/clob-client-v2. Live-editable, but only takes
+  // effect on the NEXT pair entry — open pairs finish in whichever mode they
+  // were entered.
+  paperMode: boolean;
   // Dollar size per entry (main leg notional).
   sizeUsd: number;
   // Simulated round-trip latency from strategy decision to main-leg fill (ms).
@@ -106,6 +111,7 @@ export type StratCfg = {
 
 export const STRAT_CFG: StratCfg = {
   enabled:          bool1('STRAT_ENABLED',           '0'),
+  paperMode:        bool1('PAPER_MODE',              '1'),
   sizeUsd:          num('STRAT_SIZE_USD',            5.0),
   latencyMs:        num('STRAT_LATENCY_MS',          200),
   feeRate:          num('STRAT_FEE_RATE',            0.07),
@@ -144,6 +150,7 @@ export type StratFieldMeta = {
 };
 export const STRAT_META: Record<keyof StratCfg, StratFieldMeta> = {
   enabled:                 { label: 'Strategy enabled',       section: 'Master',       unit: '',  kind: 'bool',   description: 'Master switch. When off the strategy worker skips every tick; engine + UI keep running.' },
+  paperMode:               { label: 'Paper mode',             section: 'Master',       unit: '',  kind: 'bool',   description: 'Off = route real orders via Polymarket SDK (FAK market, GTC limits). On = simulate locally. Live-editable, but only takes effect on the NEXT pair entry — open pairs finish in whichever mode they were entered.' },
   sizeUsd:                 { label: 'Entry size',              section: 'Sizing',       unit: '$', kind: 'number', description: 'USD notional per main-leg entry. Polymarket min order is $5.' },
   latencyMs:               { label: 'Fill latency',            section: 'Sizing',       unit: 'ms', kind: 'number', description: 'Simulated round-trip from strategy decision to main-leg paper fill.' },
   feeRate:                 { label: 'Taker fee rate',          section: 'Sizing',       unit: '',  kind: 'number', description: '0..1 fraction. fee = shares × rate × p × (1−p). 0.07 = Polymarket Crypto.' },
