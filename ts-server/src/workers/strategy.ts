@@ -5,7 +5,8 @@ import { STRAT_CFG } from '../config.js';
 export async function workerStrategy(engine: BotEngine, signal: AbortSignal): Promise<void> {
   engine.log(
     'strategy',
-    `Paper mode, balance $${engine.state.paperBalance.toFixed(2)}, ` +
+    `${STRAT_CFG.paperMode ? 'PAPER' : 'REAL'} mode — paperBalance $${engine.state.paperBalance.toFixed(2)}, ` +
+    `realBalance $${(engine.state.balance < 0 ? 0 : engine.state.balance).toFixed(2)}, ` +
     `enabled=${STRAT_CFG.enabled ? 1 : 0} ` +
     `size $${STRAT_CFG.sizeUsd.toFixed(2)}, latency ${STRAT_CFG.latencyMs.toFixed(0)}ms, ` +
     `avg_gap=$${STRAT_CFG.avgGap.toFixed(1)} ` +
@@ -27,12 +28,23 @@ export async function workerStrategy(engine: BotEngine, signal: AbortSignal): Pr
   engine.broadcastStrategyState();
 
   // Check enabled per-tick so it can be toggled live from the dashboard.
+  let warnedNoClob = false;
   while (!signal.aborted) {
     await engine.tickSignal.wait();
     if (signal.aborted) return;
     if (!STRAT_CFG.enabled) continue;
     if (engine.state.market === null) continue;
+    if (!STRAT_CFG.paperMode && engine.clob === null) {
+      if (!warnedNoClob) {
+        engine.log('strategy',
+          'Real mode requested but CLOB client not authenticated — ' +
+          'blocking trades until clob is available.', 'warn');
+        warnedNoClob = true;
+      }
+      continue;
+    }
+    if (STRAT_CFG.paperMode || engine.clob !== null) warnedNoClob = false;
     const actions = computeActions(engine.state, STRAT_CFG, Date.now() / 1000);
-    for (const a of actions) engine.applyPaperAction(a);
+    for (const a of actions) await engine.applyAction(a);
   }
 }

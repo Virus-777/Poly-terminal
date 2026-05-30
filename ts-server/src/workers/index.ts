@@ -7,6 +7,7 @@ import { workerClobInit } from './clob-init.js';
 import { workerPositionsLoop } from './positions-loop.js';
 import { workerPreflight } from './preflight.js';
 import { workerStrategy } from './strategy.js';
+import { workerRealFillTracker } from './real-fill-tracker.js';
 
 /**
  * Spawn every worker. Returns the array of promises so engine.stop() can
@@ -24,5 +25,6 @@ export function spawnAllWorkers(engine: BotEngine, signal: AbortSignal): Promise
     workerPositionsLoop(engine, signal),
     workerPreflight(engine, signal),
     workerStrategy(engine, signal),
+    workerRealFillTracker(engine, signal),
   ];
 }
