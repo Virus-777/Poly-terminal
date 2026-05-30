@@ -2,3 +2,8 @@ node_modules/
 dist/
 *.log
 .env
+# Persisted engine histories (marketHistory, pnlHistory, tradeEvents,
+# marketRotations, paperBalance, paperRealizedPnl). Auto-saved every 10s
+# and on graceful shutdown so a bot restart doesn't blank the dashboard.
+.state.json
+.state.json.tmp

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { fmtUSD, fmtChange, fmtCents } from '../format';
+import ConfigModal from './ConfigModal';
 
 function ConnDot({ on, label }: { on: boolean; label: string }) {
   return (
@@ -21,9 +22,9 @@ function Clock() {
   return <span className="text-text-dim text-sm tabular-nums">{now.toLocaleTimeString()}</span>;
 }
 
-// Build the badge's "held legs" description, reflecting whether main has been
-// emergency-sold (mainExit set) and whether opp is held, pending entry-time
-// buy, or pending recovery buy.
+// Build the badge's "held legs" description. After recovery was removed, the
+// only post-emergency state with an open pair is "main sold, opp held pending
+// sell at oppSellLimit". Unhedged emergency closes the pair fully.
 function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strategy']['paperPair']>): string {
   const mainName = p.mainSide.toUpperCase();
   const oppName  = p.mainSide === 'up' ? 'DOWN' : 'UP';
@@ -31,26 +32,13 @@ function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strat
   const oppHeld  = p.oppEntryPrice !== null;
 
   if (mainHeld) {
-    // Pair fully open. Main always held; opp may or may not be filled.
     return oppHeld
       ? `hold ${mainName} at ${fmtCents(p.mainEntryPrice)} + ${oppName} at ${fmtCents(p.oppEntryPrice as number)}`
       : `hold ${mainName} at ${fmtCents(p.mainEntryPrice)} — opp pending`;
   }
-
-  // Main has been emergency-sold. Three sub-cases.
+  // Main was emergency-sold; pair stays open only when opp was held.
   const ex = p.mainExit as NonNullable<typeof p.mainExit>;
-  if (oppHeld) {
-    // Half-closed: opp leg held, pending sell at oppSellLimit.
-    const tag = ex.oppBuyLimit !== null ? 'recovery' : 'post-emergency';
-    return `hold ${oppName} at ${fmtCents(p.oppEntryPrice as number)} (${tag}, sell @ ${fmtCents(ex.oppSellLimit)})`;
-  }
-  // Recovery: main sold, opp not yet bought, waiting on recovery limit.
-  if (ex.oppBuyLimit !== null) {
-    return `recovery — opp ${oppName} pending buy @ ${fmtCents(ex.oppBuyLimit)}`;
-  }
-  // Defensive: main sold with no opp held and no recovery limit. Shouldn't
-  // normally render (the pair would have closed) but degrade gracefully.
-  return `${mainName} sold @ ${fmtCents(ex.sellPrice)} — no opp`;
+  return `hold ${oppName} at ${fmtCents(p.oppEntryPrice as number)} (post-emergency, sell @ ${fmtCents(ex.oppSellLimit)})`;
 }
 
 function PaperBadge() {
@@ -80,6 +68,7 @@ export default function PriceBar() {
   const balance      = useStore(s => s.balance);
   const portfolioVal = useStore(s => s.portfolioVal);
   const conn         = useStore(s => s.conn);
+  const [cfgOpen, setCfgOpen] = useState(false);
 
   const change = fmtChange(btc.price - btc.prev);
 
@@ -116,7 +105,13 @@ export default function PriceBar() {
       <ConnDot on={conn.spot} label="Binance" />
       <ConnDot on={conn.poly} label="Poly" />
       <ConnDot on={conn.clob} label="CLOB" />
+      <button onClick={() => setCfgOpen(true)}
+              className="text-text-dim hover:text-white border border-border hover:border-white/30 rounded px-2 py-0.5 text-xs mr-3"
+              title="Open live strategy config">
+        ⚙ Config
+      </button>
       <Clock />
+      <ConfigModal open={cfgOpen} onClose={() => setCfgOpen(false)} />
     </div>
   );
 }

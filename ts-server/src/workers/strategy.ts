@@ -1,19 +1,13 @@
 import { BotEngine } from '../engine.js';
 import { computeActions } from '../strategy.js';
-import {
-  STRAT_ENABLED, STRAT_SIZE_USD, STRAT_LATENCY_MS, STRAT_CFG,
-} from '../config.js';
+import { STRAT_CFG } from '../config.js';
 
 export async function workerStrategy(engine: BotEngine, signal: AbortSignal): Promise<void> {
-  if (!STRAT_ENABLED) {
-    engine.log('strategy', 'STRAT_ENABLED=0 — strategy disabled');
-    engine.broadcastStrategyState();
-    return;
-  }
   engine.log(
     'strategy',
     `Paper mode, balance $${engine.state.paperBalance.toFixed(2)}, ` +
-    `size $${STRAT_SIZE_USD.toFixed(2)}, latency ${STRAT_LATENCY_MS.toFixed(0)}ms, ` +
+    `enabled=${STRAT_CFG.enabled ? 1 : 0} ` +
+    `size $${STRAT_CFG.sizeUsd.toFixed(2)}, latency ${STRAT_CFG.latencyMs.toFixed(0)}ms, ` +
     `avg_gap=$${STRAT_CFG.avgGap.toFixed(1)} ` +
     `target_gap_a=$${STRAT_CFG.targetGapA.toFixed(1)} ` +
     `target_gap_b=$${STRAT_CFG.targetGapB.toFixed(1)} ` +
@@ -26,13 +20,17 @@ export async function workerStrategy(engine: BotEngine, signal: AbortSignal): Pr
     `delta_opp=${STRAT_CFG.hedgeDeltaOpp}c ` +
     `emerg_main=${STRAT_CFG.hedgeEmergencyMain}c ` +
     `emerg_opp=${STRAT_CFG.hedgeEmergencyOpp}c ` +
-    `opp_floor=${STRAT_CFG.hedgeOppFloor}c@${STRAT_CFG.hedgeOppFloorTrigger}c`,
+    `opp_floor=${STRAT_CFG.hedgeOppFloor}c@${STRAT_CFG.hedgeOppFloorTrigger}c ` +
+    `emerg_reversal_buf=$${STRAT_CFG.emergencyReversalBuffer.toFixed(0)} ` +
+    `hold_final=${STRAT_CFG.holdFinalSeconds.toFixed(0)}s`,
   );
   engine.broadcastStrategyState();
 
+  // Check enabled per-tick so it can be toggled live from the dashboard.
   while (!signal.aborted) {
     await engine.tickSignal.wait();
     if (signal.aborted) return;
+    if (!STRAT_CFG.enabled) continue;
     if (engine.state.market === null) continue;
     const actions = computeActions(engine.state, STRAT_CFG, Date.now() / 1000);
     for (const a of actions) engine.applyPaperAction(a);

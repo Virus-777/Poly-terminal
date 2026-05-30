@@ -5,7 +5,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 
-import { SERVER_HOST, SERVER_PORT } from './config.js';
+import { SERVER_HOST, SERVER_PORT, STRAT_CFG, STRAT_META, updateStratCfg, type StratCfg } from './config.js';
 import { BotEngine } from './engine.js';
 import { spawnAllWorkers } from './workers/index.js';
 
@@ -25,6 +25,26 @@ async function main(): Promise<void> {
   }));
 
   fastify.get('/api/state', async () => engine.snapshot());
+
+  // Live strategy config: GET returns current STRAT_CFG plus per-field metadata
+  // (labels, sections, units, descriptions) so the dashboard modal can render
+  // itself dynamically. POST mutates STRAT_CFG in place — changes take effect
+  // immediately on the next strategy tick / order-book flush, no restart.
+  fastify.get('/api/strategy/config', async () => ({
+    cfg:  { ...STRAT_CFG },
+    meta: STRAT_META,
+  }));
+
+  fastify.post('/api/strategy/config', async (req, reply) => {
+    const body = req.body as Partial<StratCfg> | null;
+    if (!body || typeof body !== 'object') {
+      reply.code(400);
+      return { ok: false, error: 'body must be a JSON object of partial StratCfg updates' };
+    }
+    const changed = updateStratCfg(body);
+    if (changed.length > 0) engine.broadcastStratCfg(changed);
+    return { ok: true, changed, cfg: { ...STRAT_CFG } };
+  });
 
   fastify.register(async (instance) => {
     instance.get('/ws', { websocket: true }, (socket /*, req */) => {

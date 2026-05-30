@@ -256,29 +256,24 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
     const p = eng.state.paperPair!;
     expect(p.mainExit).not.toBeNull();
     expect(p.mainExit!.sellPrice).toBeCloseTo(0.52, 6);
-    expect(p.mainExit!.oppBuyLimit).toBeNull();           // already bought; no recovery buy
     expect(p.mainExit!.oppSellLimit).toBeCloseTo(0.52, 6);
     expect(p.mainExit!.proceeds).toBeCloseTo(5.02528, 4);
     expect(eng.state.paperBalance).toBeCloseTo((50 - 9.94888) + 5.02528, 4);
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
-  it('emergency with no opp leg enters recovery: pair stays open with opp buy + sell limits', () => {
+  it('emergency with no opp leg closes the pair fully at the unhedged 30¢ price', () => {
     eng.state.paperPair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
+    // totalCost = 5 + 10*0.07*0.50*0.50 = 5.175
     eng.state.paperBalance = 50 - 5.175;
     eng.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
-    // Pair stays open in recovery mode.
-    expect(eng.state.paperPair).not.toBeNull();
-    const p = eng.state.paperPair!;
-    expect(p.mainExit).not.toBeNull();
-    expect(p.mainExit!.oppBuyLimit).toBeCloseTo(0.47, 6);  // recovery buy
-    expect(p.mainExit!.oppSellLimit).toBeCloseTo(0.52, 6); // recovery sell
-    expect(p.mainExit!.proceeds).toBeCloseTo(5.02528, 4);
-    // Main proceeds credited; no realized PnL yet.
-    expect(eng.state.paperBalance).toBeCloseTo((50 - 5.175) + 5.02528, 4);
-    expect(eng.state.paperRealizedPnl).toBe(0);
+    expect(eng.state.paperPair).toBeNull();
+    // Unhedged emergency sells main at 30¢:
+    // mainGross 10*0.30=3.00; mainFee 10*0.07*0.30*0.70=0.147
+    // mainProceeds = 2.853; pnl = 2.853 − 5.175 = −2.322
+    expect(eng.state.paperRealizedPnl).toBeCloseTo(-2.322, 3);
   });
 });
 
@@ -439,6 +434,9 @@ describe('checkPaperExits via flushOrderBook', () => {
     });
     eng.state.paperBalance = 50 - 9.94888;
     eng.state.upBids = new Map([[0.51, 100]]);
+    // mainSide=up + thesis-reversed (btc < target) → gate opens
+    eng.state.btcPrice    = 73_300;
+    eng.state.targetPrice = 73_400;
     trigger();
     // After emergency: pair is half-closed (main sold, opp pending).
     expect(eng.state.paperPair).not.toBeNull();
@@ -454,104 +452,107 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperRealizedPnl).toBeCloseTo(0.1017, 3);
   });
 
-  it('emergency on a main-only pair (oppEntryPrice=null) enters recovery (stays open)', () => {
+  it('unhedged main-only pair: emergency fires at the wider 30c threshold (not 52c)', () => {
+    // Strategy.md §2.2-2: unhedged pairs use a 30c limit, not 52c.
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperPair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
     });
     eng.state.paperBalance = 50 - 5.175;
+    eng.state.btcPrice    = 73_300;     // thesis reversed for UP (btc < target)
+    eng.state.targetPrice = 73_400;
+
+    // At 0.51, bid is well ABOVE the 30c unhedged threshold → no emergency.
     eng.state.upBids = new Map([[0.51, 100]]);
     trigger();
-    // Pair now half-closed in recovery mode.
     expect(eng.state.paperPair).not.toBeNull();
-    expect(eng.state.paperPair!.mainExit!.oppBuyLimit).toBeCloseTo(0.47, 6);
+    expect(eng.state.paperPair!.mainExit).toBeNull();
+
+    // Bid crashes to 0.29 (below 30c) → emergency fires; pair closes fully.
+    eng.state.upBids = new Map([[0.29, 100]]);
+    trigger();
+    expect(eng.state.paperPair).toBeNull();
+    // mainGross = 10*0.30 = 3.00; mainFee = 10*0.07*0.30*0.70 = 0.147
+    // mainProceeds = 2.853; totalCost = 5.175 → pnl ≈ -2.322
+    expect(eng.state.paperRealizedPnl).toBeCloseTo(-2.322, 3);
+  });
+
+  it('direction gate: emergency does NOT fire when bid ≤ 0.52 but thesis still holds', () => {
+    // Loss-pattern repro: main DOWN, BTC briefly causes DOWN bid to dip to
+    // 0.52, but BTC is still BELOW target (thesis still valid). Pre-gate
+    // behavior would emergency here and book a loss; gated behavior holds.
+    setMarket(eng, 1_000_000_000 + 200);
+    eng.state.paperPair = existingPair({
+      mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
+    });
+    eng.state.paperBalance = 50 - 9.0;
+    eng.state.downBids = new Map([[0.51, 100]]);  // bid signal says "emergency"
+    eng.state.btcPrice    = 73_300;               // but BTC is BELOW target
+    eng.state.targetPrice = 73_400;               // → DOWN thesis still valid
+    trigger();
+    // Pair STAYS OPEN — emergency did NOT fire.
+    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.paperPair!.mainExit).toBeNull();
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
-  it('recovery: opp buy @ 0.47 then opp sell @ 0.52 closes the pair with offset PnL', () => {
+  it('direction gate: emergency DOES fire when bid ≤ 0.52 AND thesis reversed', () => {
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperPair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
+      mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
     });
-    eng.state.paperBalance = 50 - 5.175;
-    eng.state.upBids = new Map([[0.51, 100]]);    // triggers emergency
+    eng.state.paperBalance = 50 - 9.0;
+    eng.state.downBids = new Map([[0.51, 100]]);
+    eng.state.btcPrice    = 73_500;               // BTC > target → DOWN thesis broken
+    eng.state.targetPrice = 73_400;
     trigger();
-    expect(eng.state.paperPair!.mainExit!.oppBuyLimit).toBeCloseTo(0.47, 6);
-
-    // Recovery buy: downAsk drops to 0.45 (≤ 0.47) → opp buys at 0.47.
-    eng.state.downAsks = new Map([[0.45, 100]]);
-    eng.markOrderBookDirty();
-    vi.advanceTimersByTime(100);
-    expect(eng.state.paperPair!.oppEntryPrice).toBeCloseTo(0.47, 6);
-
-    // Recovery sell: downBid rises to 0.52 (≥ 0.52) → opp sells at 0.52, pair closes.
-    eng.state.downBids = new Map([[0.52, 100]]);
-    eng.markOrderBookDirty();
-    vi.advanceTimersByTime(100);
-    expect(eng.state.paperPair).toBeNull();
-    // mainProceeds = 5.02528
-    // oppCost      = 10*0.47 = 4.7;  oppBuyFee  = 10*0.07*0.47*0.53 = 0.17437
-    // oppGross     = 10*0.52 = 5.2;  oppSellFee = 10*0.07*0.52*0.48 = 0.17472
-    // totalCost    = 5 + 0.175 (mainFee) + 4.7 + 0.17437 = 10.04937
-    // totalProceeds= 5.02528 + 5.02528 = 10.05056
-    // pnl          = 10.05056 − 10.04937 ≈ 0.00119
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(0.0012, 3);
-  });
-
-  it('recovery: opp buy never fills before window close → settles with no opp', async () => {
-    setMarket(eng, 1_000_000_000 + 200);
-    eng.state.paperPair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
-    });
-    eng.state.paperBalance = 50 - 5.175;
-    eng.state.upBids = new Map([[0.51, 100]]);
-    trigger();
+    // Emergency fires — pair is now half-closed.
+    expect(eng.state.paperPair).not.toBeNull();
     expect(eng.state.paperPair!.mainExit).not.toBeNull();
-
-    // Opp ask stays above 0.47; window rotates → resolution settles.
-    eng.state.downAsks = new Map([[0.50, 100]]);
-    eng.state.chainlinkPrice = 107_300;    // UP loses (chainlink < target)
-    eng.state.targetPrice    = 107_400;
-    await eng.onMarketRotation({
-      slug: 'btc-updown-5m-next', conditionId: '0xd',
-      upToken: '0xup2', downToken: '0xdown2',
-      endTs: 1_000_000_000 + 300, upPrice: 0.5, downPrice: 0.5,
-    });
-    expect(eng.state.paperPair).toBeNull();
-    // mainSide=up lost; no opp held → 0 settlement payout.
-    // totalProceeds = mainExit.proceeds = 5.02528; totalCost = 5.175;
-    // pnl = 5.02528 − 5.175 = −0.14972
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(-0.14972, 4);
   });
 
-  it('recovery: opp buy fills but window closes before opp sell → opp settles via resolution', async () => {
+  it('direction gate: no emergency when target unknown (target = 0)', () => {
     setMarket(eng, 1_000_000_000 + 200);
     eng.state.paperPair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
+      mainSide: 'down', mainEntryPrice: 0.56, oppEntryPrice: 0.40, sizeShares: 8.93,
     });
-    eng.state.paperBalance = 50 - 5.175;
-    eng.state.upBids = new Map([[0.51, 100]]);
+    eng.state.paperBalance = 50 - 9.0;
+    eng.state.downBids = new Map([[0.51, 100]]);
+    eng.state.btcPrice    = 73_500;
+    eng.state.targetPrice = 0;                    // unknown → gate refuses to fire
     trigger();
-    // Recovery buy: opp fills at 0.47.
-    eng.state.downAsks = new Map([[0.40, 100]]);
-    eng.markOrderBookDirty();
-    vi.advanceTimersByTime(100);
-    expect(eng.state.paperPair!.oppEntryPrice).toBeCloseTo(0.47, 6);
+    expect(eng.state.paperPair!.mainExit).toBeNull();
+  });
 
-    // Window rotates without opp sell firing. mainSide=up lost → opp DOWN wins ($1/sh).
-    eng.state.chainlinkPrice = 107_300;
-    eng.state.targetPrice    = 107_400;
-    await eng.onMarketRotation({
-      slug: 'btc-updown-5m-next', conditionId: '0xd',
-      upToken: '0xup2', downToken: '0xdown2',
-      endTs: 1_000_000_000 + 300, upPrice: 0.5, downPrice: 0.5,
+  it('unhedged main: 0.51 → 0.31 bid stays in the no-action zone (above 30c threshold)', () => {
+    setMarket(eng, 1_000_000_000 + 200);
+    eng.state.paperPair = existingPair({
+      mainSide: 'down', mainEntryPrice: 0.71, oppEntryPrice: null, sizeShares: 7.04,
     });
+    eng.state.paperBalance = 50 - 5.10;
+    eng.state.btcPrice    = 73_500;                // thesis reversed (would gate open)
+    eng.state.targetPrice = 73_400;
+    // 0.31 is BELOW the hedged 52c emergency but ABOVE the unhedged 30c floor
+    // → pair holds through this dip.
+    eng.state.downBids = new Map([[0.31, 100]]);
+    trigger();
+    expect(eng.state.paperPair).not.toBeNull();
+    expect(eng.state.paperPair!.mainExit).toBeNull();
+  });
+
+  it('unhedged main: profit exit STILL fires when main bid rises to entry + delta', () => {
+    setMarket(eng, 1_000_000_000 + 200);
+    eng.state.paperPair = existingPair({
+      mainSide: 'down', mainEntryPrice: 0.71, oppEntryPrice: null, sizeShares: 7.04,
+    });
+    eng.state.paperBalance = 50 - 5.10;
+    // Main DOWN bid recovers and exceeds entry + 15c = 0.86.
+    eng.state.downBids = new Map([[0.86, 100]]);
+    eng.state.btcPrice    = 73_300;
+    eng.state.targetPrice = 73_400;
+    trigger();
     expect(eng.state.paperPair).toBeNull();
-    // totalProceeds = mainExit.proceeds (5.02528) + opp resolution ($1*10 = 10) = 15.02528
-    // totalCost     = 5 + 0.175 + 10*0.47 + 10*0.07*0.47*0.53
-    //               = 5 + 0.175 + 4.7 + 0.17437 = 10.04937
-    // pnl           = 15.02528 − 10.04937 ≈ 4.97591
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(4.9759, 3);
+    expect(eng.state.paperRealizedPnl).toBeGreaterThan(0);
   });
 
   it('no-op zone: bid between 0.51 and 0.64 → hold', () => {

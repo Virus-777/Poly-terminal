@@ -14,6 +14,10 @@ function defaultCfg(): StratCfg {
     hedgeOffset: 3, hedgeDeltaMain: 15, hedgeDeltaOpp: 8,
     hedgeEmergencyMain: 51, hedgeEmergencyOpp: 57,
     hedgeOppFloor: 10, hedgeOppFloorTrigger: 8,
+    emergencyReversalBuffer: 0,
+    holdFinalSeconds: 30,
+    unhedgedEmergencyMain: 30,
+    profitCooldownSeconds: 10,
   };
 }
 
@@ -26,6 +30,7 @@ function emptyState(): EngineStateForStrategy {
     paperPair: null,
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     market: null,
+    lastProfitExitTs: 0,
   };
 }
 
@@ -222,6 +227,31 @@ describe('Strategy B UP (sustained breakout)', () => {
     });
     expect(computeActions(s, defaultCfg(), 999_911)
       .some(a => a.kind === 'BuyPair' && a.trigger === 'strat_b')).toBe(false);
+  });
+});
+
+describe('Post-profit cooldown', () => {
+  it('blocks new entries while now - lastProfitExitTs < profitCooldownSeconds', () => {
+    const s = stateForWindow({
+      btc: 107_500, target: 107_400,
+      last10: Array(11).fill(107_493),
+      upAsks: { 0.50: 100 },
+    });
+    // Profit exit happened 3s ago; cooldown is 10s → block.
+    s.lastProfitExitTs = (1_000_000 - 200) - 3;
+    expect(computeActions(s, defaultCfg(), 1_000_000 - 200)).toEqual([]);
+  });
+
+  it('allows new entries once the cooldown elapses', () => {
+    const s = stateForWindow({
+      btc: 107_500, target: 107_400,
+      last10: Array(11).fill(107_493),
+      upAsks: { 0.50: 100 },
+    });
+    // Profit exit happened 11s ago; cooldown 10s elapsed → allowed.
+    s.lastProfitExitTs = (1_000_000 - 200) - 11;
+    expect(computeActions(s, defaultCfg(), 1_000_000 - 200))
+      .toEqual([{ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' }]);
   });
 });
 

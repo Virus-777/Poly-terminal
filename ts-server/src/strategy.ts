@@ -24,6 +24,10 @@ export type EngineStateForStrategy = {
   btcAboveBandSince: number;
   btcBelowBandSince: number;
   market: BtcMarket | null;
+  // Unix seconds of the most recent profit exit; 0 = none yet. Used by the
+  // post-profit cooldown gate in computeActions to block new entries for
+  // STRAT_CFG.profitCooldownSeconds after a winning sell.
+  lastProfitExitTs: number;
 };
 
 function minKey(m: Map<number, number>): number {
@@ -49,6 +53,9 @@ function maxKey(m: Map<number, number>): number {
 export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now: number): Action[] {
   if (state.market === null) return [];
   if (state.paperPair !== null) return [];      // single-pair invariant
+  // Post-profit cooldown — Strategy.md line 74. After a winning sell, block
+  // new entries for cfg.profitCooldownSeconds. Prevents whipsaw re-entry.
+  if (state.lastProfitExitTs > 0 && now - state.lastProfitExitTs < cfg.profitCooldownSeconds) return [];
 
   const actions: Action[] = [];
   const tRemaining = state.market.endTs - now;

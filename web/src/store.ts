@@ -77,7 +77,6 @@ export interface Strategy {
     mainExit: {
       sellPrice:    number;
       proceeds:     number;
-      oppBuyLimit:  number | null;
       oppSellLimit: number;
       ts:           number;
     } | null;
@@ -109,6 +108,14 @@ interface State {
   // Per-fill buy/sell markers fed by the server's `trade` event. Each entry:
   // ts, side ('up'|'down'), kind ('buy'|'sell'), price (0..1), label.
   tradeEvents: { ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }[];
+  // Live strategy config (mutated server-side via /api/strategy/config). The
+  // dashboard modal renders one input per key using `stratMeta` for labels
+  // and descriptions. Seeded from snapshot; refreshed on every `strat_cfg` event.
+  stratCfg:    Record<string, number | boolean>;
+  stratMeta:   Record<string, { label: string; section: string; unit: string; kind: 'bool' | 'number'; description: string }>;
+  // When non-empty, the keys whose values were updated in the most recent
+  // `strat_cfg` event — modal can flash those rows briefly.
+  stratCfgRecentlyChanged: string[];
   serverTimeOffsetMs: number;
   reset:        () => void;
   connect:      () => void;
@@ -257,7 +264,6 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
       mainExit: s.paper_pair.main_exit === null ? null : {
         sellPrice:    s.paper_pair.main_exit.sell_price,
         proceeds:     s.paper_pair.main_exit.proceeds,
-        oppBuyLimit:  s.paper_pair.main_exit.opp_buy_limit,
         oppSellLimit: s.paper_pair.main_exit.opp_sell_limit,
         ts:           s.paper_pair.main_exit.ts,
       },
@@ -283,6 +289,9 @@ function initialState(): Omit<State, 'reset' | 'connect' | 'disconnect'> {
     marketHistory: [],
     marketRotations: [],
     tradeEvents: [],
+    stratCfg: {},
+    stratMeta: {},
+    stratCfgRecentlyChanged: [],
     serverTimeOffsetMs: 0,
   };
 }
@@ -345,13 +354,28 @@ export function applyEvent(ev: WireEvent): void {
   switch (ev.type) {
     case 'snapshot': {
       const strat = strategyFromWire(ev.data.strategy);
+      // Restore the four rolling histories from the snapshot so a refresh
+      // doesn't reset the charts. If the server hasn't sent them (e.g. older
+      // build), fall back to seeding pnlHistory with a single snapshot point.
+      const serverPnl    = ev.data.pnl_history;
+      const serverMarket = ev.data.market_history;
+      const serverRots   = ev.data.market_rotations;
+      const serverTrades = ev.data.trade_events;
       set({
         ...applyState(ev.data.state),
         logs: ev.data.logs.map(l => ({ ...l })),
         strategy: strat,
-        // Seed PnL history with the snapshot's realized value so the chart has
-        // a starting point even before the first trade-time `strategy` event.
-        pnlHistory: [[ev.ts, strat.realizedPnl]],
+        pnlHistory:      (serverPnl    && serverPnl.length    > 0) ? serverPnl    : [[ev.ts, strat.realizedPnl]],
+        marketHistory:   serverMarket ?? [],
+        marketRotations: serverRots   ?? [],
+        tradeEvents:     (serverTrades ?? []).map(t => ({
+          ts: t.ts, side: t.side, kind: t.kind, price: t.price, label: t.label,
+        })),
+        // Seed live strategy config + per-field metadata. Both are server-
+        // authoritative; modal renders against these.
+        stratCfg:  ev.data.strat_cfg  ?? {},
+        stratMeta: ev.data.strat_meta ?? {},
+        stratCfgRecentlyChanged: [],
         serverTimeOffsetMs: ev.ts * 1000 - Date.now(),
       });
       return;
@@ -462,7 +486,6 @@ export function applyEvent(ev: WireEvent): void {
             mainExit: ev.data.paper_pair.main_exit === null ? null : {
               sellPrice:    ev.data.paper_pair.main_exit.sell_price,
               proceeds:     ev.data.paper_pair.main_exit.proceeds,
-              oppBuyLimit:  ev.data.paper_pair.main_exit.opp_buy_limit,
               oppSellLimit: ev.data.paper_pair.main_exit.opp_sell_limit,
               ts:           ev.data.paper_pair.main_exit.ts,
             },
@@ -484,6 +507,22 @@ export function applyEvent(ev: WireEvent): void {
       // Cap to last 2000 trade markers — keeps marker rendering snappy.
       while (next.length > 2000) next.shift();
       set({ tradeEvents: next });
+      return;
+    }
+    case 'strat_cfg': {
+      set({
+        stratCfg: ev.data.cfg,
+        stratCfgRecentlyChanged: ev.data.changed,
+      });
+      // Clear the highlight after a short flash window so the modal can flash
+      // changed rows without sticking.
+      setTimeout(() => {
+        const s = useStore.getState();
+        // Only clear if no newer event has overridden it.
+        if (s.stratCfgRecentlyChanged === ev.data.changed) {
+          useStore.setState({ stratCfgRecentlyChanged: [] });
+        }
+      }, 1500);
       return;
     }
     case 'shutdown': {

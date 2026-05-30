@@ -59,7 +59,6 @@ export type WirePaperPair = {
   main_exit: {
     sell_price:    number;
     proceeds:      number;
-    opp_buy_limit: number | null;
     opp_sell_limit: number;
     ts:            number;
   } | null;
@@ -97,7 +96,17 @@ export type WireEngineState = {
 };
 
 export type WireEvent =
-  | { type: 'snapshot';  ts: number; data: { state: WireEngineState; logs: WireLogEntry[]; strategy: WireStrategy } }
+  | { type: 'snapshot';  ts: number; data: {
+      state: WireEngineState;
+      logs: WireLogEntry[];
+      strategy: WireStrategy;
+      strat_cfg: Record<string, unknown>;
+      strat_meta: Record<string, unknown>;
+      market_history:   [number, number, number][];
+      market_rotations: number[];
+      pnl_history:      [number, number][];
+      trade_events:     Array<{ ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }>;
+    } }
   | { type: 'btc_tick';  ts: number; data: { price: number; prev: number } }
   | { type: 'target';    ts: number; data: { price: number } }
   | { type: 'connection'; ts: number; data: { spot: boolean; poly: boolean; clob: boolean } }
@@ -115,6 +124,7 @@ export type WireEvent =
   | { type: 'log';       ts: number; data: WireLogEntry }
   | { type: 'strategy';  ts: number; data: WireStrategy }
   | { type: 'trade';     ts: number; data: WireTrade }
+  | { type: 'strat_cfg'; ts: number; data: { cfg: Record<string, unknown>; changed: string[] } }
   | { type: 'shutdown';  ts: number; data: Record<string, never> };
 
 // Per-fill trade marker emitted by the engine at each buy/sell. The frontend

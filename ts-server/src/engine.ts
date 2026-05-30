@@ -2,10 +2,8 @@ import { ClobClient } from '@polymarket/clob-client-v2';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  STRAT_ENABLED, STRAT_SIZE_USD, STRAT_INITIAL_BALANCE, STRAT_LATENCY_MS,
-  STRAT_CFG, STRAT_FEE_RATE,
-} from './config.js';
+import { STRAT_INITIAL_BALANCE, STRAT_CFG, STRAT_META } from './config.js';
+import { loadPersistedState, savePersistedState } from './persistence.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -38,6 +36,18 @@ export type EngineState = EngineStateForStrategy & {
   openOrders: OpenOrder[];
   paperRealizedPnl: number;
   paperBalance: number;
+  // Server-side rolling history mirrored on every connected client. Included
+  // in every snapshot so refreshed/new clients see the full historical
+  // picture immediately (charts don't reset to empty). Capped to bound
+  // snapshot size; oldest entries trimmed first.
+  //   marketHistory:   [ts, upMid, downMid] per book flush — drives the share-price chart
+  //   marketRotations: ts of each market-rollover event — divider markers
+  //   pnlHistory:      [ts, cumulativeRealizedPnl] per trade close — drives the PnL chart
+  //   tradeEvents:     per-fill markers (buy / sell, side, price, label)
+  marketHistory:   [number, number, number][];
+  marketRotations: number[];
+  pnlHistory:      [number, number][];
+  tradeEvents:     Array<{ ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }>;
 };
 
 function freshState(): EngineState {
@@ -57,7 +67,28 @@ function freshState(): EngineState {
     btcAboveBandSince: 0, btcBelowBandSince: 0,
     paperRealizedPnl: 0,
     paperBalance: STRAT_INITIAL_BALANCE,
+    lastProfitExitTs: 0,
+    marketHistory:   [],
+    marketRotations: [],
+    pnlHistory:      [],
+    tradeEvents:     [],
   };
+}
+
+// Caps for the rolling history kept in engine state. Snapshot ships all of
+// these on connect, so they double as a snapshot-size bound.
+const MARKET_HISTORY_CAP    = 7200;   // ~120 min of 1/s book flushes
+const MARKET_ROTATIONS_CAP  = 200;    // ~16 h of 5-min windows
+const PNL_HISTORY_CAP       = 2000;   // ~2000 closed trades
+const TRADE_EVENTS_CAP      = 2000;
+
+// Mirror of the frontend's computeMids one-sided helper. (bid+ask)/2 if both;
+// else whichever side has liquidity; else 0. Caller handles complement fallback.
+function oneSidedMid(bid: number, ask: number): number {
+  if (bid > 0 && ask > 0) return (bid + ask) / 2;
+  if (ask > 0) return ask;
+  if (bid > 0) return bid;
+  return 0;
 }
 
 // ── TickSignal ──────────────────────────────────────────────────────────────
@@ -193,9 +224,41 @@ export class BotEngine {
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
+  private persistTimer: NodeJS.Timeout | null = null;
+  static readonly PERSIST_INTERVAL_MS = 10_000;   // flush to disk every 10s
+
   async start(spawnWorkers: (engine: BotEngine, signal: AbortSignal) => Promise<void>[]): Promise<void> {
     this.startedAt = Date.now() / 1000;
+
+    // Restore persisted histories + cumulative paper state so a bot restart
+    // doesn't reset the charts or the running balance. Only the rolling
+    // histories and cumulative PnL/balance are restored — paperPair, market,
+    // order book, target etc. start fresh and re-populate from live events.
+    const persisted = loadPersistedState();
+    if (persisted) {
+      this.state.marketHistory   = persisted.marketHistory;
+      this.state.marketRotations = persisted.marketRotations;
+      this.state.pnlHistory      = persisted.pnlHistory;
+      this.state.tradeEvents     = persisted.tradeEvents;
+      this.state.paperBalance    = persisted.paperBalance;
+      this.state.paperRealizedPnl = persisted.paperRealizedPnl;
+      this.state.lastProfitExitTs = persisted.lastProfitExitTs ?? 0;
+      const ageSec = Date.now() / 1000 - persisted.savedAt;
+      this.log('engine',
+        `Restored persisted state (saved ${ageSec.toFixed(0)}s ago): ` +
+        `marketHistory=${persisted.marketHistory.length} ` +
+        `marketRotations=${persisted.marketRotations.length} ` +
+        `pnlHistory=${persisted.pnlHistory.length} ` +
+        `tradeEvents=${persisted.tradeEvents.length} ` +
+        `bal=$${persisted.paperBalance.toFixed(2)} pnl=$${persisted.paperRealizedPnl.toFixed(2)}`);
+    }
+
     this.workerPromises = spawnWorkers(this, this.aborter.signal);
+
+    // Periodic persistence — debounced auto-save. Crash between saves loses
+    // up to PERSIST_INTERVAL_MS of history.
+    this.persistTimer = setInterval(() => this.persistNow(), BotEngine.PERSIST_INTERVAL_MS);
+
     this.log('engine', `BotEngine started at ${this.startedAt}`);
   }
 
@@ -203,12 +266,27 @@ export class BotEngine {
     this.stopped = true;
     this.aborter.abort();
     if (this.obTimer) { clearTimeout(this.obTimer); this.obTimer = null; }
+    if (this.persistTimer) { clearInterval(this.persistTimer); this.persistTimer = null; }
+    // Final synchronous save so a graceful shutdown loses no history.
+    this.persistNow();
     const settled = Promise.allSettled(this.workerPromises);
     const timeout = new Promise<void>((res) => setTimeout(res, 5000));
     await Promise.race([settled, timeout]);
     this.broadcast({ type: 'shutdown', ts: Date.now() / 1000, data: {} });
     this.log('engine', 'BotEngine stopped');
     // No log-stream to close — appendFileSync handles its own fd lifecycle.
+  }
+
+  private persistNow(): void {
+    savePersistedState({
+      marketHistory:    this.state.marketHistory,
+      marketRotations:  this.state.marketRotations,
+      pnlHistory:       this.state.pnlHistory,
+      tradeEvents:      this.state.tradeEvents,
+      paperBalance:     this.state.paperBalance,
+      paperRealizedPnl: this.state.paperRealizedPnl,
+      lastProfitExitTs: this.state.lastProfitExitTs,
+    });
   }
 
   // ── Snapshot ───────────────────────────────────────────────────────────────
@@ -233,9 +311,9 @@ export class BotEngine {
       open_orders: s.openOrders.map(toWireOpenOrder),
     };
     const strategy: WireStrategy = {
-      enabled: STRAT_ENABLED,
-      size_usd: STRAT_SIZE_USD,
-      latency_ms: STRAT_LATENCY_MS,
+      enabled: STRAT_CFG.enabled,
+      size_usd: STRAT_CFG.sizeUsd,
+      latency_ms: STRAT_CFG.latencyMs,
       balance: s.paperBalance,
       realized_pnl: s.paperRealizedPnl,
       paper_pair: s.paperPair === null ? null : {
@@ -248,7 +326,6 @@ export class BotEngine {
         main_exit: s.paperPair.mainExit === null ? null : {
           sell_price:     s.paperPair.mainExit.sellPrice,
           proceeds:       s.paperPair.mainExit.proceeds,
-          opp_buy_limit:  s.paperPair.mainExit.oppBuyLimit,
           opp_sell_limit: s.paperPair.mainExit.oppSellLimit,
           ts:             s.paperPair.mainExit.ts,
         },
@@ -257,8 +334,34 @@ export class BotEngine {
     return {
       type: 'snapshot',
       ts: Date.now() / 1000,
-      data: { state: wireState, logs: [...this.logBuffer], strategy },
+      data: {
+        state: wireState,
+        logs: [...this.logBuffer],
+        strategy,
+        strat_cfg:  { ...STRAT_CFG },
+        strat_meta: STRAT_META as unknown as Record<string, unknown>,
+        // Rolling histories — let refreshed clients restore charts/markers
+        // without waiting for live events. Shallow-cloned so subsequent
+        // server-side mutations don't leak into the snapshot.
+        market_history:   this.state.marketHistory.slice(),
+        market_rotations: this.state.marketRotations.slice(),
+        pnl_history:      this.state.pnlHistory.slice(),
+        trade_events:     this.state.tradeEvents.slice(),
+      },
     };
+  }
+
+  /**
+   * Broadcast a `strat_cfg` event after a live config mutation. Carries the
+   * full new STRAT_CFG plus the list of keys that actually changed (frontend
+   * can flash those rows in the modal).
+   */
+  broadcastStratCfg(changed: string[]): void {
+    this.broadcast({
+      type: 'strat_cfg',
+      ts: Date.now() / 1000,
+      data: { cfg: { ...STRAT_CFG }, changed },
+    });
   }
 
   // ── Connection flags + broadcast helper ────────────────────────────────────
@@ -389,6 +492,10 @@ export class BotEngine {
       return found ? r : 0;
     };
 
+    const upBuy   = minKey(s.upAsks);
+    const upSell  = maxKey(s.upBids);
+    const downBuy = minKey(s.downAsks);
+    const downSell = maxKey(s.downBids);
     this.broadcast({
       type: 'orderbook',
       ts: Date.now() / 1000,
@@ -397,12 +504,28 @@ export class BotEngine {
         up_asks:   mapToEntries(s.upAsks),
         down_bids: mapToEntries(s.downBids),
         down_asks: mapToEntries(s.downAsks),
-        up_buy:    minKey(s.upAsks),
-        up_sell:   maxKey(s.upBids),
-        down_buy:  minKey(s.downAsks),
-        down_sell: maxKey(s.downBids),
+        up_buy:   upBuy,
+        up_sell:  upSell,
+        down_buy: downBuy,
+        down_sell: downSell,
       },
     });
+
+    // Server-side mirror of the share-price chart data. Same one-sided /
+    // complement-fallback logic used in the frontend's computeMids so snapshot
+    // and live-event streams produce identical points.
+    const upMid   = oneSidedMid(upSell,   upBuy);
+    const downMidA = oneSidedMid(downSell, downBuy);
+    let upMidFinal   = upMid;
+    let downMidFinal = downMidA;
+    if (upMidFinal === 0 && downMidFinal > 0) upMidFinal = 1 - downMidFinal;
+    if (downMidFinal === 0 && upMidFinal > 0) downMidFinal = 1 - upMidFinal;
+    if (upMidFinal > 0 || downMidFinal > 0) {
+      s.marketHistory.push([Date.now() / 1000, upMidFinal, downMidFinal]);
+      if (s.marketHistory.length > MARKET_HISTORY_CAP) {
+        s.marketHistory.splice(0, s.marketHistory.length - MARKET_HISTORY_CAP);
+      }
+    }
 
     // Try to fill the opp leg first — opp ask only drops to oppLimit AFTER
     // the market has reacted to the main entry, so it almost never fills at
@@ -423,15 +546,18 @@ export class BotEngine {
   }
 
   /**
-   * If a pair is open but its opp leg never filled (oppEntryPrice === null),
-   * check whether the opp best-ask has dropped to ≤ oppLimit and fill at the
-   * limit price if so. Called from flushOrderBook on every book update. Idempotent
-   * via the early-return check on oppEntryPrice.
+   * If a pair is open but its opp leg never filled (oppEntryPrice === null)
+   * AND main hasn't been emergency-sold (mainExit === null), check whether the
+   * opp best-ask has dropped to ≤ oppLimit and fill at the limit price if so.
+   * Called from flushOrderBook on every book update. Idempotent via the early-
+   * return checks. Once main is emergency-sold the pair closes outright — no
+   * further opp-buy attempts.
    */
   private tryFillPendingOpp(): void {
     const p = this.state.paperPair;
     if (p === null) return;
     if (p.oppEntryPrice !== null) return;
+    if (p.mainExit !== null) return;     // pair is being closed; no more opp buys
 
     const oppAsks = p.mainSide === 'up' ? this.state.downAsks : this.state.upAsks;
     if (oppAsks.size === 0) return;
@@ -441,18 +567,8 @@ export class BotEngine {
     };
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-    // Pick the active opp-buy limit. Before emergency: cheap entry-time limit
-    // derived from hedgeOffset. After emergency (recovery): mainExit.oppBuyLimit.
-    let oppLimit: number;
-    let isRecovery = false;
-    if (p.mainExit !== null) {
-      if (p.mainExit.oppBuyLimit === null) return;   // opp was already bought; nothing to do
-      oppLimit  = p.mainExit.oppBuyLimit;
-      isRecovery = true;
-    } else {
-      const oppLimitCents = 99 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeOffset;
-      oppLimit = clamp(oppLimitCents, 1, 99) / 100;
-    }
+    const oppLimitCents = 99 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeOffset;
+    const oppLimit      = clamp(oppLimitCents, 1, 99) / 100;
 
     const bestAskOpp = minKey(oppAsks);
     if (bestAskOpp > oppLimit) return;
@@ -464,20 +580,12 @@ export class BotEngine {
 
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
     const oppSideUpper = oppSide.toUpperCase();
-    if (isRecovery) {
-      const heldFor = (Date.now() / 1000) - (p.mainExit as NonNullable<typeof p.mainExit>).ts;
-      this.log('strategy',
-        `Paper opp recovery buy ${oppSideUpper} @ ${oppLimit.toFixed(4)} ` +
-        `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
-        `(${heldFor.toFixed(1)}s after main emergency) bal $${this.state.paperBalance.toFixed(2)}`);
-    } else {
-      const heldFor = (Date.now() / 1000) - p.entryTs;
-      this.log('strategy',
-        `Paper BuyPair opp leg filled ${oppSideUpper} @ ${oppLimit.toFixed(4)} ` +
-        `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
-        `(${heldFor.toFixed(1)}s after main entry) bal $${this.state.paperBalance.toFixed(2)}`);
-    }
-    this.broadcastTrade(oppSide, 'buy', oppLimit, isRecovery ? 'recovery-buy' : 'opp');
+    const heldFor = (Date.now() / 1000) - p.entryTs;
+    this.log('strategy',
+      `Paper BuyPair opp leg filled ${oppSideUpper} @ ${oppLimit.toFixed(4)} ` +
+      `size ${p.sizeShares.toFixed(2)}sh fee $${oppFee.toFixed(4)} ` +
+      `(${heldFor.toFixed(1)}s after main entry) bal $${this.state.paperBalance.toFixed(2)}`);
+    this.broadcastTrade(oppSide, 'buy', oppLimit, 'opp');
     this.broadcastStrategyState();
   }
 
@@ -493,6 +601,13 @@ export class BotEngine {
     if (p === null) return;
     if (p.mainExit === null) return;        // pair is fully open, not half-closed
     if (p.oppEntryPrice === null) return;   // defensive — shouldn't happen here
+
+    // Same hold-to-resolution gate as checkPaperExits — once we're in the
+    // final N seconds, ride out to settlement.
+    if (this.state.market !== null) {
+      const tRemaining = this.state.market.endTs - Date.now() / 1000;
+      if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
+    }
 
     const oppBids = p.mainSide === 'up' ? this.state.downBids : this.state.upBids;
     if (oppBids.size === 0) return;
@@ -514,12 +629,13 @@ export class BotEngine {
     const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
     const buyOppCost = p.sizeShares * (p.oppEntryPrice as number);
     const buyOppFee  = this.takerFee(p.sizeShares, p.oppEntryPrice as number);
-    const totalCost  = STRAT_SIZE_USD + buyMainFee + buyOppCost + buyOppFee;
+    const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
     const totalProceeds = p.mainExit.proceeds + oppProceeds;
     const pnl = totalProceeds - totalCost;
 
     this.state.paperBalance     += oppProceeds;
     this.state.paperRealizedPnl += pnl;
+    this.recordPnlPoint();
     this.state.paperPair = null;
 
     const heldFor = (Date.now() / 1000) - p.mainExit.ts;
@@ -550,6 +666,12 @@ export class BotEngine {
     if (s.paperPair === null) return;
     if (s.paperPair.mainExit !== null) return;   // half-closed, opp polling owns it
 
+    // Hold-to-resolution gate: inside the last N seconds of the window, don't
+    // sell anything — just let resolution decide. Settlement at rotation
+    // collects $1/sh from the winning leg(s) without paying taker fees.
+    const tRemaining = s.market.endTs - Date.now() / 1000;
+    if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
+
     const maxKey = (m: Map<number, number>) => {
       let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
     };
@@ -562,9 +684,31 @@ export class BotEngine {
     const sellMainLimit = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
     const emergencyMain = STRAT_CFG.hedgeEmergencyMain / 100;
 
+    // Direction-gate the emergency. The bid hitting 0.52 is necessary but no
+    // longer sufficient — we also require that BTC has actually crossed back
+    // through target in the direction opposite to our entry thesis (with a
+    // configurable buffer). This prevents bailing on transient bid noise when
+    // the underlying call is still right. Skipped when target isn't known yet.
+    const btc = s.btcPrice;
+    const target = s.targetPrice;
+    const buffer = STRAT_CFG.emergencyReversalBuffer;
+    const thesisReversed = target > 0 && (
+      (p.mainSide === 'up'   && btc < target - buffer) ||
+      (p.mainSide === 'down' && btc > target + buffer)
+    );
+
+    // Emergency threshold depends on whether the pair is hedged. Hedged pairs
+    // bail at 52¢ (recoverable via opp leg). Unhedged pairs use the wider 30¢
+    // safety net per Strategy.md §2.2-2 — normal volatility holds through to
+    // profit or resolution; only a catastrophic drop trips the limit.
+    const oppHeld = p.oppEntryPrice !== null;
+    const emergencyThreshold = oppHeld
+      ? emergencyMain
+      : STRAT_CFG.unhedgedEmergencyMain / 100;
+
     if (bestMainBid >= sellMainLimit) {
       this.applyPaperAction({ kind: 'SellPair', reason: 'profit' });
-    } else if (bestMainBid <= emergencyMain) {
+    } else if (bestMainBid <= emergencyThreshold && thesisReversed) {
       this.applyPaperAction({ kind: 'SellPair', reason: 'emergency' });
     }
   }
@@ -575,9 +719,9 @@ export class BotEngine {
       type: 'strategy',
       ts: Date.now() / 1000,
       data: {
-        enabled: STRAT_ENABLED,
-        size_usd: STRAT_SIZE_USD,
-        latency_ms: STRAT_LATENCY_MS,
+        enabled: STRAT_CFG.enabled,
+        size_usd: STRAT_CFG.sizeUsd,
+        latency_ms: STRAT_CFG.latencyMs,
         balance: this.state.paperBalance,
         realized_pnl: this.state.paperRealizedPnl,
         paper_pair: p === null ? null : {
@@ -590,7 +734,6 @@ export class BotEngine {
           main_exit: p.mainExit === null ? null : {
             sell_price:     p.mainExit.sellPrice,
             proceeds:       p.mainExit.proceeds,
-            opp_buy_limit:  p.mainExit.oppBuyLimit,
             opp_sell_limit: p.mainExit.oppSellLimit,
             ts:             p.mainExit.ts,
           },
@@ -605,8 +748,26 @@ export class BotEngine {
    * rendered as a chart marker on the frontend.
    */
   private broadcastTrade(side: 'up' | 'down', kind: 'buy' | 'sell', price: number, label: string): void {
+    const ts = Date.now() / 1000;
     const t: WireTrade = { side, kind, price, label };
-    this.broadcast({ type: 'trade', ts: Date.now() / 1000, data: t });
+    this.broadcast({ type: 'trade', ts, data: t });
+    this.state.tradeEvents.push({ ts, side, kind, price, label });
+    if (this.state.tradeEvents.length > TRADE_EVENTS_CAP) {
+      this.state.tradeEvents.splice(0, this.state.tradeEvents.length - TRADE_EVENTS_CAP);
+    }
+  }
+
+  /**
+   * Append a `[ts, paperRealizedPnl]` point whenever the cumulative PnL
+   * actually moves. Call from each site that mutates paperRealizedPnl.
+   */
+  private recordPnlPoint(): void {
+    const last = this.state.pnlHistory[this.state.pnlHistory.length - 1];
+    if (last && last[1] === this.state.paperRealizedPnl) return;
+    this.state.pnlHistory.push([Date.now() / 1000, this.state.paperRealizedPnl]);
+    if (this.state.pnlHistory.length > PNL_HISTORY_CAP) {
+      this.state.pnlHistory.splice(0, this.state.pnlHistory.length - PNL_HISTORY_CAP);
+    }
   }
 
   applyPaperAction(a: Action): void {
@@ -628,11 +789,11 @@ export class BotEngine {
     if (this.inFlight.has('pair')) return;
 
     if (a.kind === 'BuyPair') {
-      // Worst-case bound: two legs at STRAT_SIZE_USD notional each + fees.
+      // Worst-case bound: two legs at STRAT_CFG.sizeUsd notional each + fees.
       // takerFee = shares × rate × p × (1−p) ≤ shares × rate × 0.25 ≤
       // (size/p) × rate × 0.25, which is capped by size × rate at p=0.5.
       // Use 2 × size × (1 + rate) as a conservative bound.
-      const maxEntryCost = STRAT_SIZE_USD * 2 * (1 + STRAT_FEE_RATE);
+      const maxEntryCost = STRAT_CFG.sizeUsd * 2 * (1 + STRAT_CFG.feeRate);
       if (this.state.paperBalance < maxEntryCost) {
         this.log('strategy',
           `Paper BuyPair skipped: balance $${this.state.paperBalance.toFixed(2)} < ` +
@@ -650,7 +811,7 @@ export class BotEngine {
       } finally {
         this.inFlight.delete('pair');
       }
-    }, STRAT_LATENCY_MS);
+    }, STRAT_CFG.latencyMs);
   }
 
   /**
@@ -659,7 +820,7 @@ export class BotEngine {
    * (entry price on buy, exit price on sell).
    */
   private takerFee(shares: number, p: number): number {
-    return shares * STRAT_FEE_RATE * p * (1 - p);
+    return shares * STRAT_CFG.feeRate * p * (1 - p);
   }
 
   doPaperFill(a: Action): void {
@@ -674,7 +835,7 @@ export class BotEngine {
       if (mainAsks.size === 0) {
         this.log('strategy',
           `Paper BuyPair rejected: no ${a.mainSide.toUpperCase()} asks ` +
-          `(${STRAT_LATENCY_MS.toFixed(0)}ms after signal) [${a.trigger}]`,
+          `(${STRAT_CFG.latencyMs.toFixed(0)}ms after signal) [${a.trigger}]`,
           'warn');
         return;
       }
@@ -687,7 +848,7 @@ export class BotEngine {
         return;
       }
       const mainEntryPrice = bestAskMain;
-      const sizeShares     = STRAT_SIZE_USD / mainEntryPrice;
+      const sizeShares     = STRAT_CFG.sizeUsd / mainEntryPrice;
       const mainFee        = this.takerFee(sizeShares, mainEntryPrice);
 
       // Opp leg starts pending. The book hasn't reacted to our main entry yet,
@@ -695,7 +856,7 @@ export class BotEngine {
       // 99 − main − offset cents will never fill on this tick. tryFillPendingOpp
       // (called from flushOrderBook on every book update) handles the fill once
       // the market moves and opp ask drops to ≤ oppLimit.
-      this.state.paperBalance -= (STRAT_SIZE_USD + mainFee);
+      this.state.paperBalance -= (STRAT_CFG.sizeUsd + mainFee);
       this.state.paperPair = {
         mainSide: a.mainSide, mainEntryPrice, oppEntryPrice: null,
         sizeShares, entryTs: now, trigger: a.trigger,
@@ -730,13 +891,14 @@ export class BotEngine {
         const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
         const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
         const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
-        const totalCost  = STRAT_SIZE_USD + buyMainFee + buyOppCost + buyOppFee;
+        const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
         // Total proceeds = main exit (if half-closed) + resolution payouts.
         const totalProceeds = (halfClosed ? (p.mainExit as NonNullable<typeof p.mainExit>).proceeds : 0) + settlementProceeds;
         const pnl = totalProceeds - totalCost;
 
         this.state.paperBalance     += settlementProceeds;
         this.state.paperRealizedPnl += pnl;
+        this.recordPnlPoint();
         this.state.paperPair = null;
         const sign = pnl >= 0 ? '+' : '';
         const cum = this.state.paperRealizedPnl;
@@ -764,33 +926,30 @@ export class BotEngine {
       if (a.reason === 'emergency') {
         // Sell main immediately at the emergency limit. Two sub-cases for the
         // opp leg:
-        //   1) Opp was already bought at entry-time oppLimit: half-close the
-        //      pair, set an opp-sell limit at hedgeEmergencyOpp (0.57). The
-        //      opp leg unwinds via tryFillPendingOppSell.
-        //   2) Opp was never bought (entry-time limit at oppLimit never crossed):
-        //      enter "recovery" — half-close the pair with both an opp-buy
-        //      limit at hedgeRecoveryOppBuy (0.47) AND an opp-sell limit at
-        //      hedgeRecoveryOppSell (0.52). tryFillPendingOpp will buy the
-        //      recovery opp if the book crosses, then tryFillPendingOppSell
-        //      will sell it.
-        const mainSellPrice = STRAT_CFG.hedgeEmergencyMain / 100;
+        //   1) Opp was already bought at entry-time oppLimit → half-close the
+        //      pair, set an opp-sell limit at hedgeEmergencyOpp. The opp leg
+        //      unwinds via tryFillPendingOppSell.
+        //   2) Opp was never bought → close the pair fully at the wider
+        //      unhedgedEmergencyMain price (Strategy.md §2.2-2 — 30¢ default).
+        //      No salvage opp buy: main sells, pair clears.
+        const oppHeld = p.oppEntryPrice !== null;
+        const mainSellPrice = oppHeld
+          ? STRAT_CFG.hedgeEmergencyMain   / 100
+          : STRAT_CFG.unhedgedEmergencyMain / 100;
         const mainGross     = p.sizeShares * mainSellPrice;
         const mainFee       = this.takerFee(p.sizeShares, mainSellPrice);
         const mainProceeds  = mainGross - mainFee;
 
-        const oppHeld = p.oppEntryPrice !== null;
         this.state.paperBalance += mainProceeds;
 
         const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
         if (oppHeld) {
-          // Case 1: already-held opp → standard half-close.
           const oppSellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
           this.state.paperPair = {
             ...p,
             mainExit: {
               sellPrice:    mainSellPrice,
               proceeds:     mainProceeds,
-              oppBuyLimit:  null,
               oppSellLimit,
               ts:           now,
             },
@@ -801,25 +960,21 @@ export class BotEngine {
             `opp ${oppSide} pending sell @ ${oppSellLimit.toFixed(4)} ` +
             `bal $${this.state.paperBalance.toFixed(2)}`);
         } else {
-          // Case 2: opp never bought → recovery. Set buy AND sell limits.
-          const oppBuyLimit  = STRAT_CFG.hedgeRecoveryOppBuy  / 100;
-          const oppSellLimit = STRAT_CFG.hedgeRecoveryOppSell / 100;
-          this.state.paperPair = {
-            ...p,
-            mainExit: {
-              sellPrice:    mainSellPrice,
-              proceeds:     mainProceeds,
-              oppBuyLimit,
-              oppSellLimit,
-              ts:           now,
-            },
-          };
+          // No opp held → close pair fully. Realize PnL on main-only round-trip.
+          const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
+          const totalCost  = STRAT_CFG.sizeUsd + buyMainFee;
+          const pnl        = mainProceeds - totalCost;
+          this.state.paperRealizedPnl += pnl;
+          this.recordPnlPoint();
+          this.state.paperPair = null;
+          const sign = pnl >= 0 ? '+' : '';
+          const cum = this.state.paperRealizedPnl;
+          const cumSign = cum >= 0 ? '+' : '';
           this.log('strategy',
-            `Paper SellPair [emergency-recovery] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-            `fee $${mainFee.toFixed(4)} proceeds $${mainProceeds.toFixed(2)} — ` +
-            `opp ${oppSide} pending buy @ ${oppBuyLimit.toFixed(4)} ` +
-            `then sell @ ${oppSellLimit.toFixed(4)} ` +
-            `bal $${this.state.paperBalance.toFixed(2)}`);
+            `Paper SellPair [emergency] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
+            `fee $${mainFee.toFixed(4)} (no opp) ` +
+            `proceeds $${mainProceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
+            `cum ${cumSign}$${cum.toFixed(2)} bal $${this.state.paperBalance.toFixed(2)}`);
         }
         this.broadcastTrade(p.mainSide, 'sell', mainSellPrice, 'emergency');
         this.broadcastStrategyState();
@@ -848,11 +1003,15 @@ export class BotEngine {
       const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
       const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
       const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
-      const totalCost  = STRAT_SIZE_USD + buyMainFee + buyOppCost + buyOppFee;
+      const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
       const pnl = proceeds - totalCost;
 
       this.state.paperBalance     += proceeds;
       this.state.paperRealizedPnl += pnl;
+      this.recordPnlPoint();
+      // Stamp the profit-exit time so computeActions can enforce the post-
+      // profit cooldown (Strategy.md line 74).
+      this.state.lastProfitExitTs = now;
       this.state.paperPair = null;
       const sign = pnl >= 0 ? '+' : '';
       const cum = this.state.paperRealizedPnl;
@@ -876,6 +1035,17 @@ export class BotEngine {
   }
 
   async onMarketRotation(market: BtcMarket): Promise<void> {
+    // Record the rotation timestamp so refreshed clients still see the
+    // divider markers on the share-price chart. Only push if the slug has
+    // actually changed (avoids duplicate markers if rotation fires twice).
+    const prevSlug = this.state.market?.slug;
+    if (prevSlug !== market.slug) {
+      this.state.marketRotations.push(Date.now() / 1000);
+      if (this.state.marketRotations.length > MARKET_ROTATIONS_CAP) {
+        this.state.marketRotations.splice(0, this.state.marketRotations.length - MARKET_ROTATIONS_CAP);
+      }
+    }
+
     // Flush held paper positions at the current best bid (held-to-resolution
     // simulation). Sync — no latency wait — because by rotation time the
     // market has already resolved.

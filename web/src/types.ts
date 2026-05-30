@@ -71,7 +71,6 @@ export interface WireStrategy {
     main_exit: {
       sell_price:     number;
       proceeds:       number;
-      opp_buy_limit:  number | null;
       opp_sell_limit: number;
       ts:             number;
     } | null;
@@ -92,13 +91,31 @@ export interface WireTrade {
   label: string;
 }
 
+export interface WireStratFieldMeta {
+  label:       string;
+  section:     string;
+  unit:        string;
+  kind:        'bool' | 'number';
+  description: string;
+}
+export type WireStratCfg  = Record<string, number | boolean>;
+export type WireStratMeta = Record<string, WireStratFieldMeta>;
+
 export interface WireSnapshot {
   type: 'snapshot';
   ts:   number;
   data: {
-    state:     WireEngineState;
-    logs:      WireLogEntry[];
-    strategy?: WireStrategy;
+    state:            WireEngineState;
+    logs:             WireLogEntry[];
+    strategy?:        WireStrategy;
+    strat_cfg?:       WireStratCfg;
+    strat_meta?:      WireStratMeta;
+    // Server-side rolling histories — let refreshed clients restore charts
+    // without waiting for live events.
+    market_history?:   [number, number, number][];
+    market_rotations?: number[];
+    pnl_history?:      [number, number][];
+    trade_events?:     Array<{ ts: number } & WireTrade>;
   };
 }
 
@@ -125,4 +142,5 @@ export type WireEvent =
   | { type: 'log';         ts: number; data: WireLogEntry }
   | { type: 'strategy';    ts: number; data: WireStrategy }
   | { type: 'trade';       ts: number; data: WireTrade }
+  | { type: 'strat_cfg';   ts: number; data: { cfg: WireStratCfg; changed: string[] } }
   | { type: 'shutdown';    ts: number; data: Record<string, never> };

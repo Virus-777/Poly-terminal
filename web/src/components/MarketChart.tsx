@@ -115,9 +115,10 @@ function MarketChartCanvas() {
       grid:   { horzLines: { color: '#1a1a1a' }, vertLines: { color: '#1a1a1a' } },
       rightPriceScale: {
         borderVisible: false,
-        autoScale: false,
-        // Share prices live in 0..1.
-        scaleMargins: { top: 0, bottom: 0 },
+        // autoScale is on so the price scale fits both series' actual data.
+        // The autoscaleInfoProvider on upSeries below pins the union to 0..1.
+        autoScale: true,
+        scaleMargins: { top: 0.05, bottom: 0.05 },
       },
       timeScale: {
         borderVisible:     false,
