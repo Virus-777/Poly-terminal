@@ -154,6 +154,10 @@ export class BotEngine {
   static readonly WARMUP_SECONDS = 300;
   public warmupLogged = false;
 
+  // I3: Once-only warning flag — logs once when checkExits is blocked because
+  // a real pair is open but clob is not authenticated.
+  private checkExitsClobWarned = false;
+
   // Daily log file rollover. We track the path of the file we're currently
   // appending to and re-resolve it when the local-date string flips.
   private logFilePath: string | null = null;
@@ -359,6 +363,7 @@ export class BotEngine {
         profit_main_order_id: s.pair.profitMainOrderID,
         profit_opp_order_id: s.pair.profitOppOrderID,
         emergency_opp_order_id: s.pair.emergencyOppOrderID,
+        opp_posted_limit: s.pair.oppPostedLimit,
       },
     };
     return {
@@ -567,6 +572,19 @@ export class BotEngine {
     if (s.pair === null) return;
     if (s.pair.mainExit !== null) return;   // half-closed, opp polling owns it
 
+    // I3: Real pair open but CLOB not authenticated — block exits, log once.
+    if (s.pair.mode === 'real' && this.clob === null) {
+      if (!this.checkExitsClobWarned) {
+        this.checkExitsClobWarned = true;
+        this.log('strategy',
+          'Real pair open but CLOB not authenticated — blocking exits until clob is available.',
+          'warn');
+      }
+      return;
+    }
+    // Reset warning flag once clob is available again.
+    if (s.pair.mode !== 'real' || this.clob !== null) this.checkExitsClobWarned = false;
+
     // Hold-to-resolution gate: inside the last N seconds of the window, don't
     // sell anything — just let resolution decide. Settlement at rotation
     // collects $1/sh from the winning leg(s) without paying taker fees.
@@ -646,6 +664,7 @@ export class BotEngine {
         profit_main_order_id: p.profitMainOrderID,
         profit_opp_order_id: p.profitOppOrderID,
         emergency_opp_order_id: p.emergencyOppOrderID,
+        opp_posted_limit: p.oppPostedLimit,
       },
     };
     this.broadcast({

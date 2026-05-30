@@ -18,6 +18,19 @@ export class RealExecutor implements IExecutor {
   constructor(private readonly engine: BotEngine) {}
 
   async applyAction(a: Action): Promise<void> {
+    // C5: Warmup gate — mirrors PaperExecutor. Block trades for first
+    // WARMUP_SECONDS after engine start so OB / target price can stabilize.
+    if (this.engine.startedAt > 0 &&
+        this.engine.uptimeSeconds < (this.engine.constructor as typeof BotEngine).WARMUP_SECONDS) {
+      if (!this.engine.warmupLogged) {
+        this.engine.warmupLogged = true;
+        this.engine.log('strategy',
+          `Warmup active: trades blocked for first ${(this.engine.constructor as typeof BotEngine).WARMUP_SECONDS}s ` +
+          `(${this.engine.uptimeSeconds.toFixed(0)}s elapsed)`,
+          'warn');
+      }
+      return;
+    }
     if (this.engine.clob === null) {
       this.engine.log('strategy',
         `Real ${a.kind} skipped: clob client not available`, 'warn');
@@ -119,8 +132,9 @@ export class RealExecutor implements IExecutor {
         const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
         let bestBid = 0;
         for (const k of mainBids.keys()) if (k > bestBid) bestBid = k;
-        // FAK SELL: amount = shares; price = worst-price floor (lowest acceptable).
-        const sellCap = Math.max(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
+        // FAK SELL: price is the MINIMUM acceptable price (lower = more permissive).
+        // We want fills from mainSellPrice down to bestBid - 0.02, so use Math.min (C4 fix).
+        const sellCap = Math.min(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
         const mainToken = p.mainSide === 'up' ? s.market!.upToken : s.market!.downToken;
         const freshMain = await this.engine.clob!.createMarketOrder({
           tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
@@ -129,7 +143,18 @@ export class RealExecutor implements IExecutor {
         const mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
         const filledShares = Number(mainResp.makingAmount ?? 0);
         const proceeds = Number(mainResp.takingAmount ?? 0);
-        const actualSellPrice = filledShares > 0 ? proceeds / filledShares : sellCap;
+
+        // C3: If FAK returned 0 fill, do NOT corrupt pair state. Leave it
+        // untouched so the next emergency signal can retry.
+        if (filledShares <= 0) {
+          this.engine.log('strategy',
+            `Real emergency main ${p.mainSide.toUpperCase()} FAK returned 0 fill ` +
+            `(cap ${sellCap.toFixed(4)}); pair untouched, will retry on next signal`,
+            'warn');
+          return;
+        }
+
+        const actualSellPrice = proceeds / filledShares;
         p.mainExit = {
           sellPrice: actualSellPrice,
           proceeds,
@@ -233,6 +258,7 @@ export class RealExecutor implements IExecutor {
         mode: 'real',
         mainOrderID: String(fakResp.orderID ?? ''),
       };
+      // oppPostedLimit not yet known (computed below); will be set after opp signing.
       this.engine.log('strategy',
         `Real BuyPair main ${a.mainSide.toUpperCase()} @ ${mainEntryPrice.toFixed(4)} ` +
         `size ${sizeShares.toFixed(2)}sh orderID ${s.pair.mainOrderID!.slice(-8)} ` +
@@ -246,6 +272,9 @@ export class RealExecutor implements IExecutor {
       const oppLimitCents  = Math.max(1, Math.min(99,
         99 - mainEntryCents - STRAT_CFG.hedgeOffset));
       const oppLimit = oppLimitCents / 100;
+      // Store the posted limit so the fill-tracker can use it as a proxy fill
+      // price instead of the 0 sentinel (C1 fix).
+      s.pair.oppPostedLimit = oppLimit;
 
       const sellMainCents = mainEntryCents + STRAT_CFG.hedgeDeltaMain;
       const inverseCents  = 100 - sellMainCents;
@@ -275,11 +304,20 @@ export class RealExecutor implements IExecutor {
       ]);
 
       // Post the opp BUY immediately. Other limits stay in pipeline cache.
-      const oppResp = await this.engine.clob!.postOrder(oppSigned, OrderType.GTC);
-      s.pair.oppOrderID = String(oppResp.orderID ?? '');
-      this.engine.log('strategy',
-        `Real opp BUY ${(a.mainSide === 'up' ? 'DOWN' : 'UP')} @ ${oppLimit.toFixed(4)} ` +
-        `posted (orderID ${s.pair.oppOrderID!.slice(-8)})`);
+      // Wrapped in try/catch (I1): if postOrder throws after the main FAK has
+      // already filled, the pair state is preserved (main position is real).
+      // The tracker / next-tick logic will notice the missing oppOrderID.
+      try {
+        const oppResp = await this.engine.clob!.postOrder(oppSigned, OrderType.GTC);
+        s.pair.oppOrderID = String(oppResp.orderID ?? '');
+        this.engine.log('strategy',
+          `Real opp BUY ${(a.mainSide === 'up' ? 'DOWN' : 'UP')} @ ${oppLimit.toFixed(4)} ` +
+          `posted (orderID ${s.pair.oppOrderID!.slice(-8)})`);
+      } catch (e) {
+        this.engine.log('strategy',
+          `Real opp BUY post FAILED: ${e instanceof Error ? e.message : String(e)} — ` +
+          `pair remains unhedged; manual intervention may be required`, 'error');
+      }
       this.engine.broadcastStrategyState();
     } finally {
       this.engine.inFlight.delete('pair');

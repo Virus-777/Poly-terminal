@@ -84,6 +84,7 @@ export interface WireStrategy {
     profit_main_order_id?: string;
     profit_opp_order_id?: string;
     emergency_opp_order_id?: string;
+    opp_posted_limit?: number;
   } | null;
 }
 

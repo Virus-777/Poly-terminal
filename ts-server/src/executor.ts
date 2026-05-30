@@ -44,12 +44,18 @@ export interface IExecutor {
  */
 export function selectExecutor(engine: BotEngine, a: Action | null): IExecutor {
   if (a && a.kind === 'SellPair' && engine.state.pair) {
-    return engine.state.pair.mode === 'real' && engine.clob !== null
+    // C2: For real pairs, ALWAYS route to realExecutor — even when clob === null.
+    // RealExecutor.applyAction checks clob === null and logs + returns safely.
+    // Falling through to paperExecutor would apply paper-fill math to a real
+    // position and silently corrupt pair state.
+    return engine.state.pair.mode === 'real'
       ? engine.realExecutor
       : engine.paperExecutor;
   }
   if (a === null && engine.state.pair) {
-    return engine.state.pair.mode === 'real' && engine.clob !== null
+    // C2: Same reasoning for null-action idle hooks (rotation / book-flush).
+    // RealExecutor.onOrderBookFlush is a no-op; onRotation handles null clob.
+    return engine.state.pair.mode === 'real'
       ? engine.realExecutor
       : engine.paperExecutor;
   }

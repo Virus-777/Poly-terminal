@@ -132,3 +132,76 @@ describe('RealExecutor.applyAction(SellPair)', () => {
     expect(eng.state.realRealizedPnl).not.toBe(beforePnl);
   });
 });
+
+// ── Regression tests for code-review fixes ───────────────────────────────────
+
+describe('C4 regression: emergency sellCap uses Math.min (permissive floor)', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('sellCap <= mainSellPrice when bestBid is below mainSellPrice', async () => {
+    const { eng, clob } = setupEngine();
+    // Enter a pair
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    // bestBid = 0.51, mainSellPrice comes from hedgeEmergencyMain (e.g. 20 cents → 0.20)
+    eng.state.upBids = new Map([[0.51, 50]]);
+    clob.createMarketOrder.mockClear();
+    clob.postOrder.mockClear();
+    clob.postOrder.mockResolvedValueOnce({
+      success: true, orderID: 'c4', status: 'matched',
+      makingAmount: '9', takingAmount: '4.59', errorMsg: '',
+    });
+
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
+
+    // The price argument passed to createMarketOrder must be <= mainSellPrice.
+    // (Math.min ensures the cap is at most the nominal sell price.)
+    const createCall = clob.createMarketOrder.mock.calls[0][0] as any;
+    const mainSellPrice = STRAT_CFG.hedgeEmergencyMain / 100;
+    expect(createCall.price).toBeLessThanOrEqual(mainSellPrice);
+  });
+});
+
+describe('C3 regression: emergency FAK 0-fill leaves pair untouched', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('does not set mainExit and does not post emergencyOpp when FAK returns 0 fill', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    eng.state.upBids = new Map([[0.52, 50]]);
+    clob.createMarketOrder.mockClear();
+    clob.postOrder.mockClear();
+    // FAK returns 0 fill
+    clob.postOrder.mockResolvedValueOnce({
+      success: true, orderID: 'c3', status: 'unmatched',
+      makingAmount: '0', takingAmount: '0', errorMsg: '',
+    });
+
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
+
+    const p = eng.state.pair!;
+    expect(p).not.toBeNull();
+    expect(p.mainExit).toBeNull();           // pair NOT half-closed
+    // Only 1 postOrder call (the FAK itself); no emergencyOpp post followed
+    expect(clob.postOrder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('C5 regression: warmup gate blocks real BuyPair immediately after start', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('returns early without posting orders when engine just started', async () => {
+    const { eng, clob } = setupEngine();
+    // Simulate "just started" — startedAt is now, uptimeSeconds ≈ 0
+    eng.startedAt = Date.now() / 1000;
+    clob.postOrder.mockClear();
+    clob.createMarketOrder.mockClear();
+
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+
+    expect(eng.state.pair).toBeNull();
+    expect(clob.postOrder).not.toHaveBeenCalled();
+    expect(clob.createMarketOrder).not.toHaveBeenCalled();
+  });
+});

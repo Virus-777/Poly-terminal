@@ -90,6 +90,7 @@ export interface Strategy {
     profitMainOrderID?: string;
     profitOppOrderID?: string;
     emergencyOppOrderID?: string;
+    oppPostedLimit?: number;
   } | null;
 }
 
@@ -289,6 +290,7 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
       profitMainOrderID:     s.pair.profit_main_order_id,
       profitOppOrderID:      s.pair.profit_opp_order_id,
       emergencyOppOrderID:   s.pair.emergency_opp_order_id,
+      oppPostedLimit:        s.pair.opp_posted_limit,
     },
   };
 }

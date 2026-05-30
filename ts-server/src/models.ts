@@ -59,6 +59,9 @@ export type Pair = {
   profitMainOrderID?: string;
   profitOppOrderID?: string;
   emergencyOppOrderID?: string;
+  // The limit price posted for the opp BUY order. Set once at BuyPair time so
+  // the fill-tracker can use it as a proxy fill price instead of the 0 sentinel.
+  oppPostedLimit?: number;
 };
 
 

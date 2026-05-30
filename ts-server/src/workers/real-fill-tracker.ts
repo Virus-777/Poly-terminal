@@ -65,12 +65,17 @@ export async function workerRealFillTracker(
     for (const [intent, id] of tracked) {
       if (!id) continue;
       if (prevOpenIDs.has(id) && !currentIDs.has(id)) {
+        // I2: Skip opp reconciliation if pair is half-closed (emergency main
+        // already sold). A late-filling opp BUY after emergency would create a
+        // phantom hedge with no planned unwind.
+        if (intent === 'opp' && p.mainExit !== null) continue;
         handleLegFill(engine, intent, p, oppShares, mainShares);
       }
     }
 
     // Reconcile opp fill via position delta even if orderID wasn't tracked.
-    if (p.oppEntryPrice === null && oppShares >= p.sizeShares - 0.5) {
+    // I2: Same guard — skip if pair is already half-closed.
+    if (p.oppEntryPrice === null && p.mainExit === null && oppShares >= p.sizeShares - 0.5) {
       handleLegFill(engine, 'opp', p, oppShares, mainShares);
     }
 
@@ -86,11 +91,9 @@ function handleLegFill(
   mainShares: number,
 ): void {
   if (intent === 'opp' && p.oppEntryPrice === null) {
-    // Without a precise trade-history lookup the tracker uses a sentinel
-    // (0) and lets resolution recompute exact PnL. A future improvement
-    // would store the posted oppLimit on the pair so we can surface the
-    // true fill price here.
-    p.oppEntryPrice = 0;
+    // C1: Use the posted limit price as a proxy fill price (stored on pair at
+    // BuyPair time). Falls back to 0 only if somehow not set.
+    p.oppEntryPrice = p.oppPostedLimit ?? 0;
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
     engine.broadcastTrade(oppSide, 'buy', p.oppEntryPrice, 'opp');
     engine.broadcastStrategyState();
