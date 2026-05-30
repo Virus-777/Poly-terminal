@@ -1,0 +1,59 @@
+import type { BotEngine } from './engine.js';
+import type { Action } from './strategy.js';
+import { STRAT_CFG } from './config.js';
+
+/**
+ * Execution layer abstraction. The strategy worker and engine never call
+ * the SDK or do paper fills directly — they dispatch Actions through an
+ * executor selected per call based on the open pair's mode (for exits)
+ * or the global STRAT_CFG.paperMode (for entries).
+ *
+ * Both implementations (paper / real) are constructed once on engine.start()
+ * and cached on the engine. selectExecutor is a pure routing function — no
+ * allocations per call — because engine.flushOrderBook() invokes
+ * onOrderBookFlush every 100ms.
+ */
+export interface IExecutor {
+  /** Dispatch one strategy Action. May be async (real mode awaits SDK). */
+  applyAction(a: Action): Promise<void>;
+
+  /**
+   * Called from engine.onMarketRotation AFTER common cleanup (target reset,
+   * OB clear, marker push). Routes the resolution payout for any open pair
+   * of this executor's mode.
+   */
+  onRotation(): Promise<void>;
+
+  /**
+   * Called from engine.flushOrderBook on every 100ms book flush. Paper uses
+   * this for opp-fill polling; real is a no-op (fills tracked in worker).
+   */
+  onOrderBookFlush(): void;
+}
+
+/**
+ * Routing rules:
+ *  - BuyPair → STRAT_CFG.paperMode (new pair follows global flag).
+ *  - SellPair → engine.state.pair.mode (open pair always exits via the
+ *    executor it was opened with, regardless of live toggle).
+ *  - null action (rotation / book-flush idle hooks) → pair.mode when a pair
+ *    is open, else STRAT_CFG.paperMode.
+ *  - Real mode + engine.clob === null → fall through to paper for idle
+ *    hooks so they don't crash. BuyPair gating happens one level up in
+ *    workers/strategy.ts.
+ */
+export function selectExecutor(engine: BotEngine, a: Action | null): IExecutor {
+  if (a && a.kind === 'SellPair' && engine.state.pair) {
+    return engine.state.pair.mode === 'real' && engine.clob !== null
+      ? engine.realExecutor
+      : engine.paperExecutor;
+  }
+  if (a === null && engine.state.pair) {
+    return engine.state.pair.mode === 'real' && engine.clob !== null
+      ? engine.realExecutor
+      : engine.paperExecutor;
+  }
+  return !STRAT_CFG.paperMode && engine.clob !== null
+    ? engine.realExecutor
+    : engine.paperExecutor;
+}
