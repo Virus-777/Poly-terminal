@@ -11,9 +11,9 @@ function mockClob() {
       success: true,
       orderID: 'order-' + Math.random().toString(36).slice(2, 8),
       status: 'matched',
-      // FAK: amounts represent the actual fill
-      makingAmount: '9',     // shares filled
-      takingAmount: '4.95',  // $ paid
+      // BUY FAK response (maker perspective): we paid USDC, received shares.
+      makingAmount: '4.95',  // USDC paid (~$5)
+      takingAmount: '9',     // shares received
       errorMsg: '',
     })),
     postOrders: vi.fn(async (_args: any[]) => ({ success: true })),
@@ -54,7 +54,7 @@ describe('RealExecutor.applyAction(BuyPair)', () => {
     const oppPostCall = clob.postOrder.mock.calls[1];
     expect(oppPostCall).toBeDefined();
 
-    // pair populated from FAK response: 9 shares, takingAmount/makingAmount = 0.55
+    // pair populated from FAK response: 9 shares (takingAmount), makingAmount/takingAmount = 0.55
     const p = eng.state.pair!;
     expect(p).not.toBeNull();
     expect(p.mainSide).toBe('up');
@@ -203,5 +203,47 @@ describe('C5 regression: warmup gate blocks real BuyPair immediately after start
     expect(eng.state.pair).toBeNull();
     expect(clob.postOrder).not.toHaveBeenCalled();
     expect(clob.createMarketOrder).not.toHaveBeenCalled();
+  });
+});
+
+// ── BUY FAK semantics regression tests ───────────────────────────────────────
+
+describe('BUY FAK response semantics: makingAmount=USDC paid, takingAmount=shares received', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('correctly interprets BUY FAK response: makingAmount=USDC paid, takingAmount=shares received', async () => {
+    const { eng, clob } = setupEngine();
+    // BUY at 0.78 cap, $5 spent → 6.41 shares received.
+    clob.postOrder.mockResolvedValueOnce({
+      success: true, orderID: 'buy-test', status: 'matched',
+      makingAmount: '5.00',   // BUY: USDC paid
+      takingAmount: '6.41',   // BUY: shares received
+      errorMsg: '',
+    });
+    // Adjust the book so bestAsk = 0.78
+    eng.state.upAsks = new Map([[0.78, 100]]);
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    const p = eng.state.pair!;
+    expect(p).not.toBeNull();
+    expect(p.sizeShares).toBeCloseTo(6.41, 4);          // takingAmount, NOT makingAmount
+    expect(p.mainEntryPrice).toBeCloseTo(5.00 / 6.41, 4);   // ≈ 0.7800
+    // Critical: must be a legal share price (0,1) — would have been 1.28 with the bug.
+    expect(p.mainEntryPrice).toBeGreaterThan(0);
+    expect(p.mainEntryPrice).toBeLessThan(1);
+  });
+
+  it('aborts with loud log when computed mainEntryPrice is out of (0,1) range', async () => {
+    const { eng, clob } = setupEngine();
+    // Pathological response: would yield mainEntryPrice = 5/3 ≈ 1.67 (out of range).
+    clob.postOrder.mockResolvedValueOnce({
+      success: true, orderID: 'bad', status: 'matched',
+      makingAmount: '5.00',
+      takingAmount: '3.00',
+      errorMsg: '',
+    });
+    eng.state.upAsks = new Map([[0.55, 100]]);
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    // Pair must NOT be created; the abort fires before s.pair = {...}.
+    expect(eng.state.pair).toBeNull();
   });
 });
