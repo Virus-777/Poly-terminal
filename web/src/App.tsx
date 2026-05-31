@@ -48,7 +48,7 @@ export default function App() {
               <PnlChart />
             </div>
           </div>
-          <div className="h-[16rem] border-t border-border border-r overflow-hidden px-1 py-1">
+          <div className="h-[28rem] border-t border-border border-r overflow-hidden px-1 py-1">
             <MarketChart />
           </div>
           <div className="h-60 grid grid-cols-[1fr_1fr] border-t border-border">
