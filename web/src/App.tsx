@@ -38,9 +38,9 @@ export default function App() {
 
       <PriceBar />
 
-      <div className="grid grid-cols-[1fr_360px] overflow-hidden">
+      <div className="grid grid-cols-[5fr_1fr] overflow-hidden">
         <div>
-          <div className="grid grid-cols-[1030px_520px] h-[27rem] border-r border-border overflow-hidden">
+          <div className="grid grid-cols-[2fr_1fr] h-[27rem] border-r border-border overflow-hidden">
             <div className="border-r border-border px-1">
               <PriceChart />
             </div>
