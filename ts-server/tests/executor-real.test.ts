@@ -133,6 +133,52 @@ describe('RealExecutor.applyAction(SellPair)', () => {
   });
 });
 
+// ── Bug-fix regression: postOrders error handling + orderID capture ───────────
+
+describe('Bug-fix: profit-exit error handling and orderID capture', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('profit: catches postOrders error and logs, leaves pair held for retry', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    clob.postOrders.mockRejectedValueOnce(new Error('insufficient balance'));
+    // applyAction must NOT throw — error gets caught + logged.
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    // Pair must still be open (the position is real; we haven't sold).
+    expect(eng.state.pair).not.toBeNull();
+    // inFlight is released so the next dispatch can retry.
+    expect(eng.inFlight.has('pair')).toBe(false);
+  });
+
+  it('profit: captures orderIDs from postOrders array response into pair', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    // Simulate the SDK response shape: array of OrderResponse-like objects.
+    clob.postOrders.mockResolvedValueOnce([
+      { success: true, orderID: 'profit-main-xyz', status: 'live' },
+      { success: true, orderID: 'profit-opp-abc',  status: 'live' },
+    ]);
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(eng.state.pair!.profitMainOrderID).toBe('profit-main-xyz');
+    expect(eng.state.pair!.profitOppOrderID).toBe('profit-opp-abc');
+  });
+
+  it('emergency: catches main FAK error and leaves pair untouched', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    eng.state.upBids = new Map([[0.52, 50]]);
+    // The createMarketOrder call (signing) throws.
+    clob.createMarketOrder.mockRejectedValueOnce(new Error('signature timeout'));
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
+    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair!.mainExit).toBeNull();   // not corrupted
+    expect(eng.inFlight.has('pair')).toBe(false);
+  });
+});
+
 // ── Regression tests for code-review fixes ───────────────────────────────────
 
 describe('C4 regression: emergency sellCap uses Math.min (permissive floor)', () => {

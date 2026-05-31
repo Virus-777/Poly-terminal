@@ -1,4 +1,4 @@
-import type { BotEngine } from './engine.js';
+import type { BotEngine, EngineState } from './engine.js';
 import type { Action } from './strategy.js';
 import type { IExecutor } from './executor.js';
 import { OrderPipeline } from './order-pipeline.js';
@@ -110,11 +110,20 @@ export class RealExecutor implements IExecutor {
           ? [{ order: profitMain, orderType: OrderType.GTC },
              { order: profitOpp,  orderType: OrderType.GTC }]
           : [{ order: profitMain, orderType: OrderType.GTC }];
-        const resp = await this.engine.clob!.postOrders(batch as any);
-        this.engine.log('strategy',
-          `Real profit exit posted: ${oppHeld ? 'main+opp' : 'main only'} ` +
-          `(resp ${JSON.stringify(resp).slice(0, 80)})`);
-        // pair state stays until real-fill-tracker observes the fills.
+        try {
+          const resp = await this.engine.clob!.postOrders(batch as any);
+          this.engine.log('strategy',
+            `Real profit exit posted: ${oppHeld ? 'main+opp' : 'main only'} ` +
+            `(resp ${JSON.stringify(resp).slice(0, 200)})`);
+          // Capture orderIDs so real-fill-tracker can observe these limits.
+          this.captureProfitOrderIDs(p, resp, oppHeld);
+          // pair state stays until real-fill-tracker observes the fills.
+        } catch (e) {
+          this.engine.log('strategy',
+            `Real profit exit FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
+            `Position still held; checkExits will retry on next book flush.`, 'error');
+          // Don't clear pipeline — the next attempt reuses the same pre-signed orders.
+        }
       } finally {
         this.engine.inFlight.delete('pair');
       }
@@ -136,11 +145,22 @@ export class RealExecutor implements IExecutor {
         // We want fills from mainSellPrice down to bestBid - 0.02, so use Math.min (C4 fix).
         const sellCap = Math.min(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
         const mainToken = p.mainSide === 'up' ? s.market!.upToken : s.market!.downToken;
-        const freshMain = await this.engine.clob!.createMarketOrder({
-          tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
-          orderType: OrderType.FAK,
-        } as any);
-        const mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
+        // Sign + post the fresh main FAK. Wrap in try/catch so SDK errors are
+        // visible to the strategy log and the next signal can retry.
+        let mainResp: any;
+        try {
+          const freshMain = await this.engine.clob!.createMarketOrder({
+            tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
+            orderType: OrderType.FAK,
+          } as any);
+          mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
+        } catch (e) {
+          this.engine.log('strategy',
+            `Real emergency main FAK FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
+            `Pair untouched; will retry on next signal.`, 'error');
+          return;
+        }
+
         const filledShares = Number(mainResp.makingAmount ?? 0);
         const proceeds = Number(mainResp.takingAmount ?? 0);
 
@@ -161,16 +181,24 @@ export class RealExecutor implements IExecutor {
           oppSellLimit: STRAT_CFG.hedgeEmergencyOpp / 100,
           ts: Date.now() / 1000,
         };
+        p.mainEmergencyOrderID = String(mainResp.orderID ?? '');
         this.engine.log('strategy',
           `Real emergency main ${p.mainSide.toUpperCase()} sold ${filledShares.toFixed(2)}sh ` +
-          `@ ${actualSellPrice.toFixed(4)} proceeds $${proceeds.toFixed(2)}`);
+          `@ ${actualSellPrice.toFixed(4)} proceeds $${proceeds.toFixed(2)} ` +
+          `orderID ${p.mainEmergencyOrderID.slice(-8)}`);
         this.engine.broadcastTrade(p.mainSide, 'sell', actualSellPrice, 'emergency');
 
         if (oppHeld && this.pipeline) {
           const emergencyOpp = this.pipeline.getSigned('emergencyOpp');
           if (emergencyOpp) {
-            const oppResp = await this.engine.clob!.postOrder(emergencyOpp, OrderType.GTC);
-            p.emergencyOppOrderID = String(oppResp.orderID ?? '');
+            try {
+              const oppResp = await this.engine.clob!.postOrder(emergencyOpp, OrderType.GTC);
+              p.emergencyOppOrderID = String(oppResp.orderID ?? '');
+            } catch (e) {
+              this.engine.log('strategy',
+                `Real emergency opp post FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
+                `Main already sold; opp leg unhedged.`, 'error');
+            }
           }
         } else if (!oppHeld) {
           // No opp held — pair closes outright, realize PnL.
@@ -191,6 +219,50 @@ export class RealExecutor implements IExecutor {
 
   onOrderBookFlush(): void {
     // Real-mode fills are observed by the worker, not on book updates.
+  }
+
+  /**
+   * Capture orderIDs from a postOrders batch response. The SDK returns
+   * `any` from postOrders — observed shapes vary across versions. Most
+   * commonly an array of OrderResponse-like objects with `orderID`, or a
+   * single object with arrays of IDs. Defensive against both.
+   *
+   * Failure to extract orderIDs is non-fatal — the tracker falls back to
+   * position-delta reconciliation. Logs the response shape for diagnosis.
+   */
+  private captureProfitOrderIDs(
+    p: NonNullable<EngineState['pair']>,
+    resp: any,
+    oppHeldAtPost: boolean,
+  ): void {
+    try {
+      // Shape A: array of per-order responses.
+      if (Array.isArray(resp)) {
+        if (resp[0]?.orderID) p.profitMainOrderID = String(resp[0].orderID);
+        if (oppHeldAtPost && resp[1]?.orderID) p.profitOppOrderID = String(resp[1].orderID);
+        return;
+      }
+      // Shape B: { orderIDs: string[] }
+      if (Array.isArray(resp?.orderIDs)) {
+        if (resp.orderIDs[0]) p.profitMainOrderID = String(resp.orderIDs[0]);
+        if (oppHeldAtPost && resp.orderIDs[1]) p.profitOppOrderID = String(resp.orderIDs[1]);
+        return;
+      }
+      // Shape C: { orders: [{ orderID }] }
+      if (Array.isArray(resp?.orders)) {
+        if (resp.orders[0]?.orderID) p.profitMainOrderID = String(resp.orders[0].orderID);
+        if (oppHeldAtPost && resp.orders[1]?.orderID) p.profitOppOrderID = String(resp.orders[1].orderID);
+        return;
+      }
+      // Unknown shape — log for diagnosis.
+      this.engine.log('strategy',
+        `Real profit exit posted but orderID extraction failed: unknown response shape ` +
+        `${JSON.stringify(resp).slice(0, 200)}`, 'warn');
+    } catch (e) {
+      this.engine.log('strategy',
+        `Real profit exit orderID extraction threw: ${e instanceof Error ? e.message : String(e)}`,
+        'warn');
+    }
   }
 
   private async buyPair(

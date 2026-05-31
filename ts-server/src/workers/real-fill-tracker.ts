@@ -55,11 +55,12 @@ export async function workerRealFillTracker(
     const mainShares = p.mainSide === 'up' ? upPos : downPos;
     const oppShares  = p.mainSide === 'up' ? downPos : upPos;
 
-    const tracked: Array<['opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp', string | undefined]> = [
+    const tracked: Array<['opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency', string | undefined]> = [
       ['opp',           p.oppOrderID],
       ['profitMain',    p.profitMainOrderID],
       ['profitOpp',     p.profitOppOrderID],
       ['emergencyOpp',  p.emergencyOppOrderID],
+      ['mainEmergency', p.mainEmergencyOrderID],
     ];
 
     for (const [intent, id] of tracked) {
@@ -85,7 +86,7 @@ export async function workerRealFillTracker(
 
 function handleLegFill(
   engine: BotEngine,
-  intent: 'opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp',
+  intent: 'opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency',
   p: NonNullable<BotEngine['state']['pair']>,
   oppShares: number,
   mainShares: number,
@@ -101,7 +102,7 @@ function handleLegFill(
       `Real tracker: opp BUY filled ${oppSide.toUpperCase()} ` +
       `(orderID ${p.oppOrderID?.slice(-8) ?? '?'})`);
   }
-  if (intent === 'profitMain' || intent === 'profitOpp' || intent === 'emergencyOpp') {
+  if (intent === 'profitMain' || intent === 'profitOpp' || intent === 'emergencyOpp' || intent === 'mainEmergency') {
     // Detect pair close when main shares + opp shares = 0
     if (mainShares <= 0.5 && oppShares <= 0.5) {
       engine.state.pair = null;
