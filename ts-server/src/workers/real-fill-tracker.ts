@@ -50,10 +50,13 @@ export async function workerRealFillTracker(
     try { positions = await fetchPositions(WALLET_ADDR); }
     catch { positions = []; }
 
-    const upPos   = positions.find((x) => x.label === 'UP')?.size   ?? 0;
-    const downPos = positions.find((x) => x.label === 'DOWN')?.size ?? 0;
-    const mainShares = p.mainSide === 'up' ? upPos : downPos;
-    const oppShares  = p.mainSide === 'up' ? downPos : upPos;
+    // Scope position counting to the current pair's market — match by token_id,
+    // not by label. Otherwise, stranded positions from previous windows trigger
+    // false "pair closed" detection.
+    const mainToken = p.mainSide === 'up' ? market.upToken : market.downToken;
+    const oppToken  = p.mainSide === 'up' ? market.downToken : market.upToken;
+    const mainShares = positions.find((x) => x.asset === mainToken)?.size ?? 0;
+    const oppShares  = positions.find((x) => x.asset === oppToken)?.size  ?? 0;
 
     const tracked: Array<['opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency', string | undefined]> = [
       ['opp',           p.oppOrderID],

@@ -179,6 +179,67 @@ describe('Bug-fix: profit-exit error handling and orderID capture', () => {
   });
 });
 
+// ── Idempotency + per-order errorMsg regression tests ─────────────────────────
+
+describe('Bug-fix: profit-exit idempotency and per-order errorMsg parsing', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('profit: skip when orderID already captured (idempotent across checkExits firings)', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    // First profit attempt: succeeds, captures orderID.
+    clob.postOrders.mockResolvedValueOnce([
+      { success: true, orderID: 'pmain-1', errorMsg: '', status: 'live' },
+      { success: true, orderID: 'popp-1',  errorMsg: '', status: 'live' },
+    ]);
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(eng.state.pair!.profitMainOrderID).toBe('pmain-1');
+    expect(eng.state.pair!.profitOppOrderID).toBe('popp-1');
+    // Second attempt should skip without calling postOrders again.
+    clob.postOrders.mockClear();
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(clob.postOrders).not.toHaveBeenCalled();
+  });
+
+  it('profit: per-order errorMsg treated as rejection; orderID NOT captured', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    // Both legs rejected with empty orderID + errorMsg.
+    clob.postOrders.mockResolvedValueOnce([
+      { success: true, orderID: '', errorMsg: 'not enough balance', status: '' },
+      { success: true, orderID: '', errorMsg: 'not enough balance', status: '' },
+    ]);
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(eng.state.pair!.profitMainOrderID).toBeUndefined();
+    expect(eng.state.pair!.profitOppOrderID).toBeUndefined();
+  });
+
+  it('profit: mixed accept/reject — only the accepted orderID is captured', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    clob.postOrders.mockResolvedValueOnce([
+      { success: true, orderID: '0xabc', errorMsg: '', status: 'live' },
+      { success: true, orderID: '',      errorMsg: 'not enough balance', status: '' },
+    ]);
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(eng.state.pair!.profitMainOrderID).toBe('0xabc');
+    expect(eng.state.pair!.profitOppOrderID).toBeUndefined();
+  });
+
+  it('profit: idempotency triggers when only one leg has been captured', async () => {
+    const { eng, clob } = setupEngine();
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    eng.state.pair!.oppEntryPrice = 0.30;
+    eng.state.pair!.profitMainOrderID = '0xabc';  // already captured from earlier attempt
+    clob.postOrders.mockClear();
+    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
+    expect(clob.postOrders).not.toHaveBeenCalled();
+  });
+});
+
 // ── Regression tests for code-review fixes ───────────────────────────────────
 
 describe('C4 regression: emergency sellCap uses Math.min (permissive floor)', () => {

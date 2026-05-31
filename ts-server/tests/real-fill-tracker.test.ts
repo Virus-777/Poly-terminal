@@ -42,13 +42,42 @@ describe('workerRealFillTracker', () => {
     e.clob = { getOpenOrders, getTrades } as any;
     const ctrl = new AbortController();
     const p = workerRealFillTracker(e, ctrl.signal, { fetchPositions: async () => [
-      { label: 'DOWN', size: 9, avgPrice: 0.30, curPrice: 0.30, createdAt: '' },
+      { asset: '0xdown', label: 'DOWN', size: 9, avgPrice: 0.30, curPrice: 0.30, createdAt: '' },
     ] });
     await new Promise((r) => setTimeout(r, 1200));   // two poll ticks
     ctrl.abort();
     await p;
     // oppEntryPrice should be SET (non-null), regardless of the exact value.
     // The tracker uses a proxy (the order's posted price or 0) when getTrades isn't reliable.
+    expect(e.state.pair?.oppEntryPrice).not.toBeNull();
+  });
+
+  it('counts only positions matching the current pair market tokens, not stranded ones', async () => {
+    const e = eng();
+    e.state.pair = {
+      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: null,
+      sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
+      mainExit: null, mode: 'real', oppOrderID: 'opp-1',
+    };
+    let firstCall = true;
+    const getOpenOrders = vi.fn(async () => {
+      if (firstCall) { firstCall = false; return { data: [{ id: 'opp-1', asset_id: '0xdown', price: '0.30', size_matched: '0' }] }; }
+      return { data: [] };
+    });
+    e.clob = { getOpenOrders } as any;
+    const ctrl = new AbortController();
+    const p = workerRealFillTracker(e, ctrl.signal, {
+      fetchPositions: async () => [
+        // Stranded position from a different market — same UP label, different asset.
+        { asset: '0xOTHER_UP', label: 'UP', size: 8, avgPrice: 0.5, curPrice: 0.4, createdAt: '' },
+        // Current market's opp (DOWN) position — this is what should be counted.
+        { asset: '0xdown', label: 'DOWN', size: 9, avgPrice: 0.30, curPrice: 0.30, createdAt: '' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 1200));
+    ctrl.abort();
+    await p;
+    // The tracker matched the opp token exactly and correctly fired opp fill.
     expect(e.state.pair?.oppEntryPrice).not.toBeNull();
   });
 });

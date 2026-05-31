@@ -93,6 +93,21 @@ export class RealExecutor implements IExecutor {
     }
 
     if (a.reason === 'profit') {
+      // Idempotent: if we already have a live profit order, don't repost.
+      // The CLOB has the shares locked in the existing orders; subsequent
+      // posts would be rejected with "not enough balance" and spam the API.
+      const alreadyPosted =
+        (p.profitMainOrderID && p.profitMainOrderID.length > 0) ||
+        (p.profitOppOrderID  && p.profitOppOrderID.length > 0);
+      if (alreadyPosted) {
+        if (!p.profitExitLoggedSkip) {
+          this.engine.log('strategy',
+            `Real profit exit: already posted (main=${p.profitMainOrderID?.slice(-8) ?? '-'} ` +
+            `opp=${p.profitOppOrderID?.slice(-8) ?? '-'}); waiting for tracker`);
+          p.profitExitLoggedSkip = true;
+        }
+        return;
+      }
       if (this.pipeline === null) {
         this.engine.log('strategy', 'Real profit exit: pipeline empty — pair was not real-entered', 'warn');
         return;
@@ -114,7 +129,7 @@ export class RealExecutor implements IExecutor {
           const resp = await this.engine.clob!.postOrders(batch as any);
           this.engine.log('strategy',
             `Real profit exit posted: ${oppHeld ? 'main+opp' : 'main only'} ` +
-            `(resp ${JSON.stringify(resp).slice(0, 200)})`);
+            `(resp ${JSON.stringify(resp).slice(0, 300)})`);
           // Capture orderIDs so real-fill-tracker can observe these limits.
           this.captureProfitOrderIDs(p, resp, oppHeld);
           // pair state stays until real-fill-tracker observes the fills.
@@ -222,13 +237,14 @@ export class RealExecutor implements IExecutor {
   }
 
   /**
-   * Capture orderIDs from a postOrders batch response. The SDK returns
-   * `any` from postOrders — observed shapes vary across versions. Most
-   * commonly an array of OrderResponse-like objects with `orderID`, or a
-   * single object with arrays of IDs. Defensive against both.
+   * Capture orderIDs from a postOrders batch response. Per-order shape is
+   * { errorMsg, orderID, status, success }. The CLOB returns success:true
+   * at the transport level even when individual orders are rejected — the
+   * actual rejection lives in errorMsg. Treat non-empty errorMsg as
+   * rejection and DO NOT capture the (empty) orderID.
    *
-   * Failure to extract orderIDs is non-fatal — the tracker falls back to
-   * position-delta reconciliation. Logs the response shape for diagnosis.
+   * If a slot already has a captured orderID (from a previous successful
+   * post), never overwrite it. Idempotent.
    */
   private captureProfitOrderIDs(
     p: NonNullable<EngineState['pair']>,
@@ -236,28 +252,35 @@ export class RealExecutor implements IExecutor {
     oppHeldAtPost: boolean,
   ): void {
     try {
-      // Shape A: array of per-order responses.
-      if (Array.isArray(resp)) {
-        if (resp[0]?.orderID) p.profitMainOrderID = String(resp[0].orderID);
-        if (oppHeldAtPost && resp[1]?.orderID) p.profitOppOrderID = String(resp[1].orderID);
+      const items: any[] = Array.isArray(resp)
+        ? resp
+        : Array.isArray(resp?.orderIDs)
+          ? resp.orderIDs.map((id: string) => ({ orderID: id, errorMsg: '' }))
+          : Array.isArray(resp?.orders)
+            ? resp.orders
+            : [];
+      if (items.length === 0) {
+        this.engine.log('strategy',
+          `Real profit exit: orderID extraction got empty/unknown response shape ` +
+          `${JSON.stringify(resp).slice(0, 200)}`, 'warn');
         return;
       }
-      // Shape B: { orderIDs: string[] }
-      if (Array.isArray(resp?.orderIDs)) {
-        if (resp.orderIDs[0]) p.profitMainOrderID = String(resp.orderIDs[0]);
-        if (oppHeldAtPost && resp.orderIDs[1]) p.profitOppOrderID = String(resp.orderIDs[1]);
-        return;
-      }
-      // Shape C: { orders: [{ orderID }] }
-      if (Array.isArray(resp?.orders)) {
-        if (resp.orders[0]?.orderID) p.profitMainOrderID = String(resp.orders[0].orderID);
-        if (oppHeldAtPost && resp.orders[1]?.orderID) p.profitOppOrderID = String(resp.orders[1].orderID);
-        return;
-      }
-      // Unknown shape — log for diagnosis.
-      this.engine.log('strategy',
-        `Real profit exit posted but orderID extraction failed: unknown response shape ` +
-        `${JSON.stringify(resp).slice(0, 200)}`, 'warn');
+
+      const capture = (key: 'profitMainOrderID' | 'profitOppOrderID', item: any) => {
+        const oid = String(item?.orderID ?? '').trim();
+        const err = String(item?.errorMsg ?? '').trim();
+        if (err !== '') {
+          this.engine.log('strategy',
+            `Real profit exit: ${key} REJECTED: ${err}`, 'warn');
+          return;
+        }
+        if (oid === '') return;        // no orderID and no error — skip
+        if (p[key] && p[key]!.length > 0) return;  // already captured; don't overwrite
+        p[key] = oid;
+      };
+
+      capture('profitMainOrderID', items[0]);
+      if (oppHeldAtPost && items[1]) capture('profitOppOrderID', items[1]);
     } catch (e) {
       this.engine.log('strategy',
         `Real profit exit orderID extraction threw: ${e instanceof Error ? e.message : String(e)}`,

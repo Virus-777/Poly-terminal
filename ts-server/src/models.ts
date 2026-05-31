@@ -13,6 +13,7 @@ export type BtcMarket = {
 };
 
 export type Position = {
+  asset: string;       // token_id (conditional token contract address)
   label: string;
   size: number;
   avgPrice: number;
@@ -63,6 +64,9 @@ export type Pair = {
   // The limit price posted for the opp BUY order. Set once at BuyPair time so
   // the fill-tracker can use it as a proxy fill price instead of the 0 sentinel.
   oppPostedLimit?: number;
+  // Set to true after the first "already posted" skip-log fires, to prevent
+  // repeated spam when checkExits keeps firing while waiting for the tracker.
+  profitExitLoggedSkip?: boolean;
 };
 
 

@@ -20,6 +20,7 @@ export type WireMarket = {
 };
 
 export type WirePosition = {
+  asset?: string;      // token_id; optional for backwards compat with older saves
   label: string;
   size: number;
   avg_price: number;
@@ -167,6 +168,7 @@ export function toWireMarket(m: BtcMarket): WireMarket {
 
 export function toWirePosition(p: Position): WirePosition {
   return {
+    asset: p.asset || undefined,
     label: p.label,
     size: p.size,
     avg_price: p.avgPrice,

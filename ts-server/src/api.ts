@@ -73,6 +73,7 @@ export async function fetchPositions(address: string): Promise<Position[]> {
         }
       }
       out.push({
+        asset:     String(p.asset ?? ''),
         label:     String(p.outcome ?? '?'),
         size, avgPrice: avg, curPrice, createdAt,
       });
