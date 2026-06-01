@@ -150,6 +150,48 @@ describe('C5 regression: warmup gate blocks real BuyPair immediately after start
   });
 });
 
+describe('RealExecutor.onOppFilled (hedge upgrade)', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('cancels unhedged emergency main and posts hedged trio', async () => {
+    const { eng, clob } = setupEngine();
+    (clob as any).cancelOrders = vi.fn(async (_ids: string[]) => ({ success: true }));
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    const p = eng.state.pair!;
+    const unhedgedID = p.mainEmergencyOrderID!;
+    p.oppEntryPrice = 0.30;   // tracker would set this just before calling onOppFilled
+
+    clob.postOrder.mockClear();
+    await (eng.realExecutor as any).onOppFilled(p);
+
+    // Cancelled the unhedged emergency-main order by its id.
+    expect((clob as any).cancelOrders).toHaveBeenCalledWith([unhedgedID]);
+    // Posted three hedged legs.
+    expect(clob.postOrder).toHaveBeenCalledTimes(3);
+    expect(p.hedgedUpgraded).toBe(true);
+    expect(p.mainEmergencyLimit).toBeCloseTo(STRAT_CFG.hedgeEmergencyMain / 100, 6);
+    expect(p.emergencyOppLimit).toBeCloseTo(STRAT_CFG.hedgeEmergencyOpp / 100, 6);
+    expect(p.profitOppLimit).toBeCloseTo(0.05, 6);
+    expect(p.emergencyOppOrderID).toBeDefined();
+    expect(p.profitOppOrderID).toBeDefined();
+    expect(p.mainEmergencyOrderID).not.toBe(unhedgedID);   // reposted, new id
+  });
+
+  it('is idempotent — second call posts nothing', async () => {
+    const { eng, clob } = setupEngine();
+    (clob as any).cancelOrders = vi.fn(async () => ({ success: true }));
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    const p = eng.state.pair!;
+    p.oppEntryPrice = 0.30;
+    await (eng.realExecutor as any).onOppFilled(p);
+    clob.postOrder.mockClear();
+    (clob as any).cancelOrders.mockClear();
+    await (eng.realExecutor as any).onOppFilled(p);
+    expect(clob.postOrder).not.toHaveBeenCalled();
+    expect((clob as any).cancelOrders).not.toHaveBeenCalled();
+  });
+});
+
 // ── BUY FAK semantics regression tests ───────────────────────────────────────
 
 describe('BUY FAK response semantics: makingAmount=USDC paid, takingAmount=shares received', () => {

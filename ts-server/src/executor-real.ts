@@ -44,6 +44,89 @@ export class RealExecutor implements IExecutor {
     await this.sellPair({ kind: 'SellPair', reason: 'resolution' });
   }
 
+  /**
+   * Opp BUY filled → upgrade from unhedged to hedged. Cancels the unhedged
+   * emergency-main resting order and posts the hedged trio. Idempotent.
+   */
+  async onOppFilled(p: NonNullable<EngineState['pair']>): Promise<void> {
+    if (p.mode !== 'real') return;
+    if (this.engine.clob === null || this.pipeline === null) return;
+    if (p.hedgedUpgraded) return;
+    p.hedgedUpgraded = true;   // set first so a re-entrant call no-ops
+
+    const s = this.engine.state;
+    if (s.market === null) return;
+    const mainToken = p.mainSide === 'up' ? s.market.upToken : s.market.downToken;
+    const oppToken = p.mainSide === 'up' ? s.market.downToken : s.market.upToken;
+
+    // 1) Cancel the unhedged emergency-main resting order.
+    if (p.mainEmergencyOrderID && p.mainEmergencyOrderID.length > 0) {
+      try {
+        await this.engine.clob.cancelOrders([p.mainEmergencyOrderID]);
+        this.engine.log('strategy',
+          `Real hedge upgrade: cancelled unhedged emergency main ` +
+          `(orderID ${p.mainEmergencyOrderID.slice(-8)})`);
+      } catch (e) {
+        this.engine.log('strategy',
+          `Real hedge upgrade: cancel unhedged emergency main FAILED: ` +
+          `${e instanceof Error ? e.message : String(e)}`, 'warn');
+      }
+      p.mainEmergencyOrderID = undefined;
+    }
+
+    // 2) Repost emergency main at the hedged price.
+    const hedgedMainPrice = STRAT_CFG.hedgeEmergencyMain / 100;
+    const emergencyOppPrice = STRAT_CFG.hedgeEmergencyOpp / 100;
+    const sellOppCents = 5;   // profit-opp price (preserved from prior buyPair logic)
+    const profitOppPrice = Math.max(0.01, Math.min(0.99, sellOppCents / 100));
+
+    try {
+      const mainSigned = await this.pipeline.signLimit('emergencyMain', {
+        side: 'SELL', tokenID: mainToken, price: hedgedMainPrice, size: p.sizeShares,
+      });
+      const resp = await this.engine.clob.postOrder(mainSigned, OrderType.GTC);
+      p.mainEmergencyOrderID = String(resp.orderID ?? '');
+      p.mainEmergencyLimit = hedgedMainPrice;
+    } catch (e) {
+      this.engine.log('strategy',
+        `Real hedge upgrade: repost emergency main FAILED: ` +
+        `${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
+
+    // 3) Post emergency opp.
+    try {
+      const oppSigned = await this.pipeline.signLimit('emergencyOpp', {
+        side: 'SELL', tokenID: oppToken, price: emergencyOppPrice, size: p.sizeShares,
+      });
+      const resp = await this.engine.clob.postOrder(oppSigned, OrderType.GTC);
+      p.emergencyOppOrderID = String(resp.orderID ?? '');
+      p.emergencyOppLimit = emergencyOppPrice;
+    } catch (e) {
+      this.engine.log('strategy',
+        `Real hedge upgrade: post emergency opp FAILED: ` +
+        `${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
+
+    // 4) Post profit opp.
+    try {
+      const profitSigned = await this.pipeline.signLimit('profitOpp', {
+        side: 'SELL', tokenID: oppToken, price: profitOppPrice, size: p.sizeShares,
+      });
+      const resp = await this.engine.clob.postOrder(profitSigned, OrderType.GTC);
+      p.profitOppOrderID = String(resp.orderID ?? '');
+      p.profitOppLimit = profitOppPrice;
+    } catch (e) {
+      this.engine.log('strategy',
+        `Real hedge upgrade: post profit opp FAILED: ` +
+        `${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
+
+    this.engine.log('strategy',
+      `Real hedge upgrade complete: emergency main @ ${hedgedMainPrice.toFixed(4)}, ` +
+      `emergency opp @ ${emergencyOppPrice.toFixed(4)}, profit opp @ ${profitOppPrice.toFixed(4)}`);
+    this.engine.broadcastStrategyState();
+  }
+
   private async sellPair(
     a: Extract<Action, { kind: 'SellPair' }>,
   ): Promise<void> {
