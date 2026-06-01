@@ -51,6 +51,11 @@ export async function workerRealFillTracker(
     try { positions = await fetchPositions(WALLET_ADDR); }
     catch { positions = []; }
 
+    // Race guard: if the pair was closed/rotated (e.g. by sellPair('resolution'))
+    // while we awaited the RPCs above, this poll's `p` is stale. Bail so we don't
+    // record PnL a second time against a pair the resolution path already closed.
+    if (engine.state.pair !== p) { prevOpenIDs = new Set(); continue; }
+
     // Scope position counting to the current pair's market — match by token_id,
     // not by label. Otherwise, stranded positions from previous windows trigger
     // false "pair closed" detection.
@@ -115,6 +120,11 @@ async function handleLegFill(
     p.mainEmergencyOrderID = undefined;
     engine.broadcastTrade(p.mainSide, 'sell', price, 'emergency');
     engine.log('strategy', `Real tracker: emergency main filled @ ${price.toFixed(4)}`);
+    // Unhedged emergency-main fill: the opp BUY (if still resting) must be
+    // cancelled so it can't fill into an untracked, unhedged opp leg.
+    if (p.oppEntryPrice === null && p.oppOrderID) {
+      await engine.realExecutor.cancelOppBuy?.(p);
+    }
   } else if (intent === 'emergencyOpp' || intent === 'profitOpp') {
     const price = intent === 'emergencyOpp' ? (p.emergencyOppLimit ?? 0) : (p.profitOppLimit ?? 0);
     p.restingProceeds = (p.restingProceeds ?? 0) + price * p.sizeShares;

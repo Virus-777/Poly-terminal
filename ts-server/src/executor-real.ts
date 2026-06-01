@@ -201,6 +201,26 @@ export class RealExecutor implements IExecutor {
     p.profitOppOrderID = undefined;
   }
 
+  /**
+   * Cancel the resting opp BUY (if still open) and clear its id. Used when an
+   * unhedged emergency-main fills — we are closing the position out, so the opp
+   * BUY must not fill into an untracked unhedged leg. Best-effort.
+   */
+  async cancelOppBuy(p: NonNullable<EngineState['pair']>): Promise<void> {
+    if (this.engine.clob === null) return;
+    const id = p.oppOrderID;
+    if (!id || id.length === 0) return;
+    try {
+      await this.engine.clob.cancelOrders([id]);
+      this.engine.log('strategy',
+        `Real: cancelled resting opp BUY (orderID ${id.slice(-8)})`);
+    } catch (e) {
+      this.engine.log('strategy',
+        `Real: cancelOppBuy FAILED: ${e instanceof Error ? e.message : String(e)}`, 'warn');
+    }
+    p.oppOrderID = undefined;
+  }
+
   private async buyPair(
     a: Extract<Action, { kind: 'BuyPair' }>,
   ): Promise<void> {

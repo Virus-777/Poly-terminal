@@ -43,6 +43,13 @@ export interface IExecutor {
    * and resolution cleanup. No-op / absent in paper mode.
    */
   cancelRestingSells?(p: import('./models.js').Pair): Promise<void>;
+
+  /**
+   * Real mode only. Cancels the resting opp BUY order (if still unfilled) and
+   * clears its id. Called when an unhedged emergency-main fills so the opp BUY
+   * does not later fill into an untracked, unhedged position.
+   */
+  cancelOppBuy?(p: import('./models.js').Pair): Promise<void>;
 }
 
 /**

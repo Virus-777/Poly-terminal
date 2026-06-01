@@ -192,6 +192,33 @@ describe('RealExecutor.onOppFilled (hedge upgrade)', () => {
   });
 });
 
+describe('RealExecutor.cancelOppBuy', () => {
+  beforeEach(() => { STRAT_CFG.paperMode = false; });
+
+  it('cancels the resting opp BUY and clears oppOrderID', async () => {
+    const { eng, clob } = setupEngine();
+    const cancelOrders = vi.fn(async (_ids: string[]) => ({ success: true }));
+    (clob as any).cancelOrders = cancelOrders;
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    const p = eng.state.pair!;
+    p.oppOrderID = 'opp-1';
+    await (eng.realExecutor as any).cancelOppBuy(p);
+    expect(cancelOrders).toHaveBeenCalledWith(['opp-1']);
+    expect(p.oppOrderID).toBeUndefined();
+  });
+
+  it('is a no-op when there is no opp BUY id', async () => {
+    const { eng, clob } = setupEngine();
+    const cancelOrders = vi.fn(async () => ({ success: true }));
+    (clob as any).cancelOrders = cancelOrders;
+    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
+    const p = eng.state.pair!;
+    p.oppOrderID = undefined;
+    await (eng.realExecutor as any).cancelOppBuy(p);
+    expect(cancelOrders).not.toHaveBeenCalled();
+  });
+});
+
 // ── BUY FAK semantics regression tests ───────────────────────────────────────
 
 describe('BUY FAK response semantics: makingAmount=USDC paid, takingAmount=shares received', () => {
