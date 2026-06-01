@@ -40,7 +40,7 @@ export default function App() {
 
       <div className="grid grid-cols-[5fr_1fr] overflow-hidden">
         <div>
-          <div className="grid grid-cols-[2fr_1fr] h-[27rem] border-r border-border overflow-hidden">
+          <div className="grid grid-cols-[2fr_1fr] h-[28rem] border-r border-border overflow-hidden">
             <div className="border-r border-border px-1">
               <PriceChart />
             </div>
@@ -62,7 +62,7 @@ export default function App() {
         </div>
 
         <div className="flex flex-col overflow-y-auto">
-          <div className="h-[33rem] p-3 overflow-hidden">
+          <div className="h-[46rem] p-3 overflow-hidden border-b border-border">
             <OrderBook />
           </div>
           <div className="p-3 border-b border-border">

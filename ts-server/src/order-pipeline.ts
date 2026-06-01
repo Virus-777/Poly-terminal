@@ -50,6 +50,7 @@ export class OrderPipeline {
       price: args.price,
       size: args.size,
       side: args.side === 'BUY' ? Side.BUY : Side.SELL,
+      orderType: OrderType.GTC,
     };
     const signed = await this.clob.createOrder(userOrder as any, undefined);
     this.cache.set(intent, signed);

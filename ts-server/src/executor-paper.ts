@@ -7,16 +7,10 @@ export class PaperExecutor implements IExecutor {
   constructor(private readonly engine: BotEngine) {}
 
   async applyAction(a: Action): Promise<void> {
-    // Warmup gate: block every trade path for the first WARMUP_SECONDS after
-    // start. Skipped when startedAt is 0 (engine never started, e.g. unit tests).
-    if (this.engine.startedAt > 0 && this.engine.uptimeSeconds < (this.engine.constructor as typeof BotEngine).WARMUP_SECONDS) {
-      if (!this.engine.warmupLogged) {
-        this.engine.warmupLogged = true;
-        this.engine.log('strategy',
-          `Warmup active: trades blocked for first ${(this.engine.constructor as typeof BotEngine).WARMUP_SECONDS}s ` +
-          `(${this.engine.uptimeSeconds.toFixed(0)}s elapsed)`,
-          'warn');
-      }
+    if (this.engine.state.marketRotations.length === 0) {
+      this.engine.log('strategy',
+        `Warmup active: no market data received yet, trades blocked until first market rotation`,
+        'warn');
       return;
     }
 

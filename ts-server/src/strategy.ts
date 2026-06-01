@@ -108,27 +108,5 @@ export function computeActions(state: EngineStateForStrategy, cfg: StratCfg, now
     }
   }
 
-  // Strategy B (UP) — sustained breakout
-  if (!pairPending && commonGates && state.upAsks.size > 0
-      && state.btcAboveBandSince > 0
-      && now - state.btcAboveBandSince >= cfg.bSustainSeconds) {
-    const bestAsk = minKey(state.upAsks);
-    if (inMainBand(bestAsk)) {
-      actions.push({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_b' });
-      pairPending = true;
-    }
-  }
-
-  // Strategy B (DOWN) — sustained breakout
-  if (!pairPending && commonGates && state.downAsks.size > 0
-      && state.btcBelowBandSince > 0
-      && now - state.btcBelowBandSince >= cfg.bSustainSeconds) {
-    const bestAsk = minKey(state.downAsks);
-    if (inMainBand(bestAsk)) {
-      actions.push({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });
-      pairPending = true;
-    }
-  }
-
   return actions;
 }

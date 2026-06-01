@@ -1,26 +1,19 @@
 import { ClobClient } from '@polymarket/clob-client-v2';
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { STRAT_INITIAL_BALANCE, STRAT_CFG, STRAT_META } from './config.js';
 import { loadPersistedState, savePersistedState } from './persistence.js';
 import { selectExecutor, type IExecutor } from './executor.js';
 import { PaperExecutor } from './executor-paper.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-// Both src/ (tsx) and dist/ (compiled) sit one level under ts-server/, so
-// `../logs` always lands at ts-server/logs.
-const LOG_DIR = resolve(__dirname, '../logs');
 import type { BtcMarket, Position, OpenOrder } from './models.js';
 import type { EngineStateForStrategy, Action } from './strategy.js';
 import { SubscriberQueue } from './util/pubsub.js';
-import { makeDeferred, type Deferred } from './util/deferred.js';
+import { makeDeferred } from './util/deferred.js';
 import {
   toWireMarket, toWirePosition, toWireOpenOrder, mapToObj, mapToEntries,
   type WireEvent, type WireLogEntry, type WireEngineState, type WireStrategy,
   type WireTrade,
 } from './wire.js';
+import log from './util/log.js';
 
 // ── EngineState ──────────────────────────────────────────────────────────────
 export type EngineState = EngineStateForStrategy & {
@@ -39,18 +32,10 @@ export type EngineState = EngineStateForStrategy & {
   paperRealizedPnl: number;
   realRealizedPnl: number;
   paperBalance: number;
-  // Server-side rolling history mirrored on every connected client. Included
-  // in every snapshot so refreshed/new clients see the full historical
-  // picture immediately (charts don't reset to empty). Capped to bound
-  // snapshot size; oldest entries trimmed first.
-  //   marketHistory:   [ts, upMid, downMid] per book flush — drives the share-price chart
-  //   marketRotations: ts of each market-rollover event — divider markers
-  //   pnlHistory:      [ts, cumulativeRealizedPnl] per trade close — drives the PnL chart
-  //   tradeEvents:     per-fill markers (buy / sell, side, price, label)
-  marketHistory:   [number, number, number][];
+  marketHistory: [number, number, number][];
   marketRotations: number[];
-  pnlHistory:      [number, number][];
-  tradeEvents:     Array<{ ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }>;
+  pnlHistory: [number, number][];
+  tradeEvents: Array<{ ts: number; side: 'up' | 'down'; kind: 'buy' | 'sell'; price: number; label: string }>;
 };
 
 function freshState(): EngineState {
@@ -72,19 +57,17 @@ function freshState(): EngineState {
     realRealizedPnl: 0,
     paperBalance: STRAT_INITIAL_BALANCE,
     lastProfitExitTs: 0,
-    marketHistory:   [],
+    marketHistory: [],
     marketRotations: [],
-    pnlHistory:      [],
-    tradeEvents:     [],
+    pnlHistory: [],
+    tradeEvents: [],
   };
 }
 
-// Caps for the rolling history kept in engine state. Snapshot ships all of
-// these on connect, so they double as a snapshot-size bound.
-const MARKET_HISTORY_CAP    = 7200;   // ~120 min of 1/s book flushes
-const MARKET_ROTATIONS_CAP  = 200;    // ~16 h of 5-min windows
-const PNL_HISTORY_CAP       = 2000;   // ~2000 closed trades
-const TRADE_EVENTS_CAP      = 2000;
+const MARKET_HISTORY_CAP = 7200;   // ~120 min of 1/s book flushes
+const MARKET_ROTATIONS_CAP = 200;    // ~16 h of 5-min windows
+const PNL_HISTORY_CAP = 2000;   // ~2000 closed trades
+const TRADE_EVENTS_CAP = 2000;
 
 // Mirror of the frontend's computeMids one-sided helper. (bid+ask)/2 if both;
 // else whichever side has liquidity; else 0. Caller handles complement fallback.
@@ -120,7 +103,6 @@ class TickSignal {
 // ── BotEngine ───────────────────────────────────────────────────────────────
 export class BotEngine {
   static readonly LOG_BUFFER_SIZE = 500;
-
   readonly state: EngineState = freshState();
   readonly tickSignal = new TickSignal();
 
@@ -148,20 +130,9 @@ export class BotEngine {
   // Paper-fill latency dispatch dedupe (single-pair invariant)
   readonly inFlight: Map<'pair', Action> = new Map();
 
-  // Warmup gate: bot won't trade for the first WARMUP_SECONDS after start.
-  // Lets the order book, target price, and price history populate first.
-  // The log fires once per warmup period so we don't spam every blocked signal.
-  static readonly WARMUP_SECONDS = 300;
-  public warmupLogged = false;
-
   // I3: Once-only warning flag — logs once when checkExits is blocked because
   // a real pair is open but clob is not authenticated.
   private checkExitsClobWarned = false;
-
-  // Daily log file rollover. We track the path of the file we're currently
-  // appending to and re-resolve it when the local-date string flips.
-  private logFilePath: string | null = null;
-  private logFileDate = '';
 
   get signal(): AbortSignal { return this.aborter.signal; }
   get isStopped(): boolean { return this.stopped; }
@@ -175,50 +146,8 @@ export class BotEngine {
     const entry: WireLogEntry = { ts, source, level, msg };
     this.logBuffer.push(entry);
     if (this.logBuffer.length > BotEngine.LOG_BUFFER_SIZE) this.logBuffer.shift();
-    const d = new Date(ts * 1000);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    const line = `[${hh}:${mm}:${ss}] ${source.padStart(9)}  ${msg}\n`;
-    process.stdout.write(line);
-    this.writeLogLine(d, line);
+    log(ts, source, msg, level);
     this.broadcast({ type: 'log', ts, data: entry });
-  }
-
-  /**
-   * Append a line to the per-date log file under ts-server/logs/. Rolls over
-   * to a new file at local-midnight (next log after midnight opens YYYY-MM-DD.log
-   * for the new day). Uses appendFileSync so writes hit disk immediately —
-   * matters because WriteStream's 16KB buffer would otherwise hold low-rate
-   * log output for minutes, breaking `tail -f` and crash-recovery.
-   *
-   * All filesystem errors are swallowed so a failed write never crashes the
-   * engine — stdout is the source of truth either way. Disabled under vitest
-   * so unit tests don't pollute the logs directory.
-   */
-  private writeLogLine(d: Date, line: string): void {
-    if (process.env.VITEST) return;
-    const dateStr =
-      `${d.getFullYear()}-` +
-      `${String(d.getMonth() + 1).padStart(2, '0')}-` +
-      `${String(d.getDate()).padStart(2, '0')}`;
-    if (dateStr !== this.logFileDate) {
-      try {
-        if (!existsSync(LOG_DIR)) mkdirSync(LOG_DIR, { recursive: true });
-        this.logFilePath = resolve(LOG_DIR, `${dateStr}.log`);
-        this.logFileDate = dateStr;
-      } catch {
-        this.logFilePath = null;
-        return;
-      }
-    }
-    if (this.logFilePath) {
-      try { appendFileSync(this.logFilePath, line); } catch { /* swallow */ }
-    }
-  }
-
-  recentLogs(): WireLogEntry[] {
-    return [...this.logBuffer];
   }
 
   // ── Pub/sub ────────────────────────────────────────────────────────────────
@@ -249,7 +178,7 @@ export class BotEngine {
     // at module-init time (avoids circular import vs RealExecutor → BotEngine).
     const { RealExecutor } = await import('./executor-real.js');
     this.paperExecutor = new PaperExecutor(this);
-    this.realExecutor  = new RealExecutor(this);
+    this.realExecutor = new RealExecutor(this);
 
     // Restore persisted histories + cumulative paper state so a bot restart
     // doesn't reset the charts or the running balance. Only the rolling
@@ -257,14 +186,14 @@ export class BotEngine {
     // order book, target etc. start fresh and re-populate from live events.
     const persisted = loadPersistedState();
     if (persisted) {
-      this.state.marketHistory   = persisted.marketHistory;
+      this.state.marketHistory = persisted.marketHistory;
       this.state.marketRotations = persisted.marketRotations;
-      this.state.pnlHistory      = persisted.pnlHistory;
-      this.state.tradeEvents     = persisted.tradeEvents;
-      this.state.paperBalance    = persisted.paperBalance;
+      this.state.pnlHistory = persisted.pnlHistory;
+      this.state.tradeEvents = persisted.tradeEvents;
+      this.state.paperBalance = persisted.paperBalance;
       this.state.paperRealizedPnl = persisted.paperRealizedPnl;
-      this.state.lastProfitExitTs  = persisted.lastProfitExitTs ?? 0;
-      this.state.realRealizedPnl   = persisted.realRealizedPnl ?? 0;
+      this.state.lastProfitExitTs = persisted.lastProfitExitTs ?? 0;
+      this.state.realRealizedPnl = persisted.realRealizedPnl ?? 0;
       const ageSec = Date.now() / 1000 - persisted.savedAt;
       this.log('engine',
         `Restored persisted state (saved ${ageSec.toFixed(0)}s ago): ` +
@@ -302,14 +231,14 @@ export class BotEngine {
 
   private persistNow(): void {
     savePersistedState({
-      marketHistory:    this.state.marketHistory,
-      marketRotations:  this.state.marketRotations,
-      pnlHistory:       this.state.pnlHistory,
-      tradeEvents:      this.state.tradeEvents,
-      paperBalance:     this.state.paperBalance,
+      marketHistory: this.state.marketHistory,
+      marketRotations: this.state.marketRotations,
+      pnlHistory: this.state.pnlHistory,
+      tradeEvents: this.state.tradeEvents,
+      paperBalance: this.state.paperBalance,
       paperRealizedPnl: this.state.paperRealizedPnl,
       lastProfitExitTs: this.state.lastProfitExitTs,
-      realRealizedPnl:  this.state.realRealizedPnl,
+      realRealizedPnl: this.state.realRealizedPnl,
     });
   }
 
@@ -326,8 +255,8 @@ export class BotEngine {
       clob_authenticated: s.clobAuthenticated,
       market: s.market ? toWireMarket(s.market) : null,
       target_ts: s.targetTs,
-      up_bids:   mapToObj(s.upBids),
-      up_asks:   mapToObj(s.upAsks),
+      up_bids: mapToObj(s.upBids),
+      up_asks: mapToObj(s.upAsks),
       down_bids: mapToObj(s.downBids),
       down_asks: mapToObj(s.downAsks),
       balance: s.balance, portfolio_val: s.portfolioVal,
@@ -335,7 +264,6 @@ export class BotEngine {
       open_orders: s.openOrders.map(toWireOpenOrder),
     };
     const strategy: WireStrategy = {
-      enabled: STRAT_CFG.enabled,
       size_usd: STRAT_CFG.sizeUsd,
       latency_ms: STRAT_CFG.latencyMs,
       mode: STRAT_CFG.paperMode ? 'paper' : 'real',
@@ -352,10 +280,10 @@ export class BotEngine {
         entry_ts: s.pair.entryTs,
         trigger: s.pair.trigger,
         main_exit: s.pair.mainExit === null ? null : {
-          sell_price:     s.pair.mainExit.sellPrice,
-          proceeds:       s.pair.mainExit.proceeds,
+          sell_price: s.pair.mainExit.sellPrice,
+          proceeds: s.pair.mainExit.proceeds,
           opp_sell_limit: s.pair.mainExit.oppSellLimit,
-          ts:             s.pair.mainExit.ts,
+          ts: s.pair.mainExit.ts,
         },
         mode: s.pair.mode,
         main_order_id: s.pair.mainOrderID,
@@ -373,15 +301,15 @@ export class BotEngine {
         state: wireState,
         logs: [...this.logBuffer],
         strategy,
-        strat_cfg:  { ...STRAT_CFG },
+        strat_cfg: { ...STRAT_CFG },
         strat_meta: STRAT_META as unknown as Record<string, unknown>,
         // Rolling histories — let refreshed clients restore charts/markers
         // without waiting for live events. Shallow-cloned so subsequent
         // server-side mutations don't leak into the snapshot.
-        market_history:   this.state.marketHistory.slice(),
+        market_history: this.state.marketHistory.slice(),
         market_rotations: this.state.marketRotations.slice(),
-        pnl_history:      this.state.pnlHistory.slice(),
-        trade_events:     this.state.tradeEvents.slice(),
+        pnl_history: this.state.pnlHistory.slice(),
+        trade_events: this.state.tradeEvents.slice(),
       },
     };
   }
@@ -447,8 +375,8 @@ export class BotEngine {
     // Cold-start / late-rotation fallback: lock in target_price if we've
     // crossed the boundary but didn't capture during rotation.
     if (this.state.targetPrice === 0
-        && this.state.targetTs > 0
-        && now >= this.state.targetTs) {
+      && this.state.targetTs > 0
+      && now >= this.state.targetTs) {
       this.capturetargetFromHistory();
     }
 
@@ -458,21 +386,6 @@ export class BotEngine {
       if (this.state.last10Prices.length > 11) this.state.last10Prices.pop();
     }
 
-    if (this.state.market !== null && this.state.targetPrice > 0) {
-      const tp = this.state.targetPrice;
-      const gapB = STRAT_CFG.targetGapB;
-      if (price >= tp + gapB) {     // above $50 than target price
-        if (this.state.btcAboveBandSince === 0) this.state.btcAboveBandSince = now;
-      } else {
-        this.state.btcAboveBandSince = 0;
-      }
-
-      if (price <= tp - gapB) {     // below $50 than target price
-        if (this.state.btcBelowBandSince === 0) this.state.btcBelowBandSince = now;
-      } else {
-        this.state.btcBelowBandSince = 0;
-      }
-    }
     this.tickSignal.set();
 
     this.broadcast({
@@ -505,16 +418,10 @@ export class BotEngine {
     });
   }
   markOrderBookDirty(): void {
-    this.obDirty = true;
-    if (this.obTimer === null) {
-      this.obTimer = setTimeout(() => this.flushOrderBook(), 100);
-    }
+    this.flushOrderBook();
   }
 
   private flushOrderBook(): void {
-    this.obTimer = null;
-    if (!this.obDirty) return;
-    this.obDirty = false;
     const s = this.state;
     const minKey = (m: Map<number, number>) => {
       let r = 0, found = false;
@@ -527,20 +434,21 @@ export class BotEngine {
       return found ? r : 0;
     };
 
-    const upBuy   = minKey(s.upAsks);
-    const upSell  = maxKey(s.upBids);
+    const upBuy = minKey(s.upAsks);
+    const upSell = maxKey(s.upBids);
     const downBuy = minKey(s.downAsks);
     const downSell = maxKey(s.downBids);
+
     this.broadcast({
       type: 'orderbook',
       ts: Date.now() / 1000,
       data: {
-        up_bids:   mapToEntries(s.upBids),
-        up_asks:   mapToEntries(s.upAsks),
+        up_bids: mapToEntries(s.upBids),
+        up_asks: mapToEntries(s.upAsks),
         down_bids: mapToEntries(s.downBids),
         down_asks: mapToEntries(s.downAsks),
-        up_buy:   upBuy,
-        up_sell:  upSell,
+        up_buy: upBuy,
+        up_sell: upSell,
         down_buy: downBuy,
         down_sell: downSell,
       },
@@ -549,9 +457,9 @@ export class BotEngine {
     // Server-side mirror of the share-price chart data. Same one-sided /
     // complement-fallback logic used in the frontend's computeMids so snapshot
     // and live-event streams produce identical points.
-    const upMid   = oneSidedMid(upSell,   upBuy);
+    const upMid = oneSidedMid(upSell, upBuy);
     const downMidA = oneSidedMid(downSell, downBuy);
-    let upMidFinal   = upMid;
+    let upMidFinal = upMid;
     let downMidFinal = downMidA;
     if (upMidFinal === 0 && downMidFinal > 0) upMidFinal = 1 - downMidFinal;
     if (downMidFinal === 0 && upMidFinal > 0) downMidFinal = 1 - upMidFinal;
@@ -599,7 +507,7 @@ export class BotEngine {
     const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
     if (mainBids.size === 0) return;
 
-    const bestMainBid   = maxKey(mainBids);
+    const bestMainBid = maxKey(mainBids);
     const sellMainLimit = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
     const emergencyMain = STRAT_CFG.hedgeEmergencyMain / 100;
 
@@ -612,7 +520,7 @@ export class BotEngine {
     const target = s.targetPrice;
     const buffer = STRAT_CFG.emergencyReversalBuffer;
     const thesisReversed = target > 0 && (
-      (p.mainSide === 'up'   && btc < target - buffer) ||
+      (p.mainSide === 'up' && btc < target - buffer) ||
       (p.mainSide === 'down' && btc > target + buffer)
     );
 
@@ -636,7 +544,6 @@ export class BotEngine {
     const s = this.state;
     const p = s.pair;
     const strategy: WireStrategy = {
-      enabled: STRAT_CFG.enabled,
       size_usd: STRAT_CFG.sizeUsd,
       latency_ms: STRAT_CFG.latencyMs,
       mode: STRAT_CFG.paperMode ? 'paper' : 'real',
@@ -653,10 +560,10 @@ export class BotEngine {
         entry_ts: p.entryTs,
         trigger: p.trigger,
         main_exit: p.mainExit === null ? null : {
-          sell_price:     p.mainExit.sellPrice,
-          proceeds:       p.mainExit.proceeds,
+          sell_price: p.mainExit.sellPrice,
+          proceeds: p.mainExit.proceeds,
           opp_sell_limit: p.mainExit.oppSellLimit,
-          ts:             p.mainExit.ts,
+          ts: p.mainExit.ts,
         },
         mode: p.mode,
         main_order_id: p.mainOrderID,

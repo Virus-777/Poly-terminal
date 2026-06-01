@@ -62,7 +62,6 @@ export interface LogEntry {
 }
 
 export interface Strategy {
-  enabled:            boolean;
   sizeUsd:            number;
   latencyMs:          number;
   mode:               'paper' | 'real';
@@ -134,7 +133,7 @@ interface State {
 }
 
 const emptyStrategy: Strategy = {
-  enabled: false, sizeUsd: 0, latencyMs: 0,
+  sizeUsd: 0, latencyMs: 0,
   mode: 'paper', paperMode: true,
   paperBalance: 0, paperRealizedPnl: 0,
   realBalance: 0, realRealizedPnl: 0,
@@ -262,7 +261,6 @@ function applyState(state: WireEngineState): Partial<State> {
 function strategyFromWire(s: import('./types').WireStrategy | undefined): Strategy {
   if (!s) return { ...emptyStrategy };
   return {
-    enabled:           s.enabled,
     sizeUsd:           s.size_usd,
     latencyMs:         s.latency_ms,
     mode:              s.mode,

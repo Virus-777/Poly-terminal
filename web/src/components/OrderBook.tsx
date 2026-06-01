@@ -1,7 +1,7 @@
 import { useStore } from '../store';
 import { fmtCents } from '../format';
 
-const ROWS = 12;
+const ROWS = 20;
 
 interface DepthRowProps {
   price: number;

@@ -43,7 +43,6 @@ function describeHeld(p: NonNullable<ReturnType<typeof useStore.getState>['strat
 
 function ModeBadge() {
   const strategy = useStore(s => s.strategy);
-  if (!strategy.enabled) return null;
 
   const isReal  = strategy.mode === 'real';
   const balance = isReal ? strategy.realBalance      : strategy.paperBalance;

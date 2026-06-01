@@ -56,7 +56,6 @@ export interface WireEngineState {
 }
 
 export interface WireStrategy {
-  enabled:            boolean;
   size_usd:           number;
   latency_ms:         number;
   mode:               'paper' | 'real';

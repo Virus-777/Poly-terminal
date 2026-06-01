@@ -126,6 +126,7 @@ function applyEvent(engine: BotEngine, ev: any, upToken: string, downToken: stri
     engine.markOrderBookDirty();
 
   } else if (etype === 'price_change') {
+    console.log('price_change', ev)
     const price = Number(ev.price ?? 0);
     const size = Number(ev.size ?? 0);
     const side = String(ev.side ?? '');

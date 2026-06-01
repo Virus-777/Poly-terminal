@@ -74,7 +74,6 @@ export type WirePair = {
 
 
 export type WireStrategy = {
-  enabled: boolean;
   size_usd: number;
   latency_ms: number;
   mode: 'paper' | 'real';

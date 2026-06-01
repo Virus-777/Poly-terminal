@@ -8,7 +8,6 @@ const __dirname = dirname(__filename);
 // so one level up lands at ts-server/. Falls back to the project-root .env
 // if ts-server/.env doesn't exist, for parity with the Python build.
 loadEnv({ path: resolve(__dirname, '../.env') });
-loadEnv({ path: resolve(__dirname, '../../.env') });
 
 const env = process.env;
 const num = (k: string, d: number) => Number(env[k] ?? d);
@@ -58,9 +57,6 @@ export const STRAT_INITIAL_BALANCE = num('STRAT_INITIAL_BALANCE', 50.0);
 // STRAT_MAX_HOLD_S, STRAT_LOSS_COOLDOWN_S, STRAT_REVERSE_EXIT.
 
 export type StratCfg = {
-  // Master enable. 0 = strategy worker skips every tick (bot is dormant but
-  // engine + UI keep running). Toggleable live.
-  enabled: boolean;
   // Paper / real toggle. true = simulate fills locally; false = route real
   // orders via @polymarket/clob-client-v2. Live-editable, but only takes
   // effect on the NEXT pair entry — open pairs finish in whichever mode they
@@ -74,7 +70,6 @@ export type StratCfg = {
   feeRate: number;
   avgGap: number;
   targetGapA: number;
-  targetGapB: number;
   bSustainSeconds: number;
   minEntryPrice: number;
   maxEntryPrice: number;
@@ -110,14 +105,12 @@ export type StratCfg = {
 };
 
 export const STRAT_CFG: StratCfg = {
-  enabled:          bool1('STRAT_ENABLED',           '0'),
   paperMode:        bool1('PAPER_MODE',              '1'),
   sizeUsd:          num('STRAT_SIZE_USD',            5.0),
   latencyMs:        num('STRAT_LATENCY_MS',          200),
   feeRate:          num('STRAT_FEE_RATE',            0.07),
   avgGap:           num('STRAT_AVG_GAP',             5.0),
   targetGapA:       num('STRAT_TARGET_GAP_A',        10.0),
-  targetGapB:       num('STRAT_TARGET_GAP_B',        50.0),
   bSustainSeconds:  num('STRAT_B_SUSTAIN_S',         10.0),
   minEntryPrice:    num('STRAT_MIN_ENTRY_PRICE',     0.40),
   maxEntryPrice:    num('STRAT_MAX_ENTRY_PRICE',     0.90),
@@ -149,14 +142,12 @@ export type StratFieldMeta = {
   description: string;
 };
 export const STRAT_META: Record<keyof StratCfg, StratFieldMeta> = {
-  enabled:                 { label: 'Strategy enabled',       section: 'Master',       unit: '',  kind: 'bool',   description: 'Master switch. When off the strategy worker skips every tick; engine + UI keep running.' },
   paperMode:               { label: 'Paper mode',             section: 'Master',       unit: '',  kind: 'bool',   description: 'Off = route real orders via Polymarket SDK (FAK market, GTC limits). On = simulate locally. Live-editable, but only takes effect on the NEXT pair entry — open pairs finish in whichever mode they were entered.' },
   sizeUsd:                 { label: 'Entry size',              section: 'Sizing',       unit: '$', kind: 'number', description: 'USD notional per main-leg entry. Polymarket min order is $5.' },
   latencyMs:               { label: 'Fill latency',            section: 'Sizing',       unit: 'ms', kind: 'number', description: 'Simulated round-trip from strategy decision to main-leg paper fill.' },
   feeRate:                 { label: 'Taker fee rate',          section: 'Sizing',       unit: '',  kind: 'number', description: '0..1 fraction. fee = shares × rate × p × (1−p). 0.07 = Polymarket Crypto.' },
   avgGap:                  { label: 'Strategy A avg gap',      section: 'Strategy A',   unit: '$', kind: 'number', description: '|btc − avg10| threshold; current BTC vs short-term mean.' },
   targetGapA:              { label: 'Strategy A target gap',   section: 'Strategy A',   unit: '$', kind: 'number', description: '|avg10 − target| threshold; mean vs window-open snapshot.' },
-  targetGapB:              { label: 'Strategy B band',         section: 'Strategy B',   unit: '$', kind: 'number', description: '|btc − target| threshold to start the sustained-breakout band.' },
   bSustainSeconds:         { label: 'Strategy B sustain',      section: 'Strategy B',   unit: 's', kind: 'number', description: 'Required continuous duration inside the band before B fires.' },
   minEntryPrice:           { label: 'Min entry price',         section: 'Entry filters', unit: '', kind: 'number', description: 'Main-leg best-ask floor (0..1). Filters out lottery-priced entries.' },
   maxEntryPrice:           { label: 'Max entry price',         section: 'Entry filters', unit: '', kind: 'number', description: 'Main-leg best-ask ceiling (0..1). Above this, scalp economics break.' },

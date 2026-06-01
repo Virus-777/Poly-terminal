@@ -1,7 +1,7 @@
 import { BotEngine } from '../engine.js';
 import { workerBinance } from './binance.js';
 import { workerPolyWs } from './poly-ws.js';
-import { workerChainlink } from './chainlink.js';
+// import { workerChainlink } from './chainlink.js';
 import { workerMarketLoop } from './market-loop.js';
 import { workerClobInit } from './clob-init.js';
 import { workerPositionsLoop } from './positions-loop.js';
@@ -19,7 +19,7 @@ export function spawnAllWorkers(engine: BotEngine, signal: AbortSignal): Promise
   return [
     workerBinance(engine, signal),
     workerMarketLoop(engine, signal),
-    workerChainlink(engine, signal),
+    // workerChainlink(engine, signal),
     workerPolyWs(engine, signal),
     workerClobInit(engine, signal),
     workerPositionsLoop(engine, signal),

@@ -20,17 +20,13 @@ export class RealExecutor implements IExecutor {
   async applyAction(a: Action): Promise<void> {
     // C5: Warmup gate — mirrors PaperExecutor. Block trades for first
     // WARMUP_SECONDS after engine start so OB / target price can stabilize.
-    if (this.engine.startedAt > 0 &&
-        this.engine.uptimeSeconds < (this.engine.constructor as typeof BotEngine).WARMUP_SECONDS) {
-      if (!this.engine.warmupLogged) {
-        this.engine.warmupLogged = true;
-        this.engine.log('strategy',
-          `Warmup active: trades blocked for first ${(this.engine.constructor as typeof BotEngine).WARMUP_SECONDS}s ` +
-          `(${this.engine.uptimeSeconds.toFixed(0)}s elapsed)`,
-          'warn');
-      }
+    if (this.engine.state.marketRotations.length === 0) {
+      this.engine.log('strategy',
+        `Warmup active: no market data received yet, trades blocked until first market rotation`,
+        'warn');
       return;
     }
+    
     if (this.engine.clob === null) {
       this.engine.log('strategy',
         `Real ${a.kind} skipped: clob client not available`, 'warn');
