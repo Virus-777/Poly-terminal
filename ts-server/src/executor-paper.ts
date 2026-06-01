@@ -48,7 +48,7 @@ export class PaperExecutor implements IExecutor {
 
   onOrderBookFlush(): void {
     this.tryFillPendingOpp();
-    this.tryFillPendingOppSell();
+    this.tryFillEmergencyOppTakeProfit();
   }
 
   /**
@@ -58,6 +58,79 @@ export class PaperExecutor implements IExecutor {
    */
   private takerFee(shares: number, p: number): number {
     return shares * STRAT_CFG.feeRate * p * (1 - p);
+  }
+
+  /** Net proceeds of selling `shares` at `price`, after taker fee. */
+  private netProceeds(shares: number, price: number): number {
+    return shares * price - this.takerFee(shares, price);
+  }
+
+  /** Total entry cost (incl. fees) of the pair. */
+  private paperTotalCost(p: NonNullable<typeof this.engine.state.pair>): number {
+    const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
+    const oppHeld = p.oppEntryPrice !== null;
+    const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
+    const buyOppFee = oppHeld ? this.takerFee(p.sizeShares, p.oppEntryPrice as number) : 0;
+    return STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
+  }
+
+  /** Finalize a closed pair: pnl = restingProceeds + settlements − cost. */
+  private realizePaperClose(p: NonNullable<typeof this.engine.state.pair>, mainSettlement: number, oppSettlement: number): void {
+    const totalCost = this.paperTotalCost(p);
+    const pnl = (p.restingProceeds ?? 0) + mainSettlement + oppSettlement - totalCost;
+    this.engine.state.paperBalance += mainSettlement + oppSettlement;
+    this.engine.state.paperRealizedPnl += pnl;
+    if (pnl > 0) this.engine.state.lastProfitExitTs = Date.now() / 1000;
+    this.engine.recordPnlPoint();
+    this.engine.state.pair = null;
+    const cum = this.engine.state.paperRealizedPnl;
+    this.engine.log('strategy',
+      `Paper pair closed pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
+      `cum ${(cum >= 0 ? '+' : '')}$${cum.toFixed(2)} bal $${this.engine.state.paperBalance.toFixed(2)}`);
+    this.engine.broadcastStrategyState();
+  }
+
+  /** Sell the MAIN leg at sellPrice (net of fee). Closes if opp not held / already sold. */
+  private sellMainLeg(p: NonNullable<typeof this.engine.state.pair>, sellPrice: number, label: string): void {
+    const proceeds = this.netProceeds(p.sizeShares, sellPrice);
+    this.engine.state.paperBalance += proceeds;
+    p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
+    p.mainExit = { sellPrice, proceeds, oppSellLimit: STRAT_CFG.hedgeEmergencyOpp / 100, ts: Date.now() / 1000 };
+    this.engine.broadcastTrade(p.mainSide, 'sell', sellPrice, label);
+    this.engine.log('strategy', `Paper main ${p.mainSide.toUpperCase()} sold @ ${sellPrice.toFixed(4)} [${label}]`);
+    const oppHeld = p.oppEntryPrice !== null;
+    if (!oppHeld || p.oppSold) this.realizePaperClose(p, 0, 0);
+    else this.engine.broadcastStrategyState();
+  }
+
+  /** Sell the OPP leg at sellPrice (net of fee). Closes if main already sold. */
+  private sellOppLeg(p: NonNullable<typeof this.engine.state.pair>, sellPrice: number, label: string): void {
+    const proceeds = this.netProceeds(p.sizeShares, sellPrice);
+    this.engine.state.paperBalance += proceeds;
+    p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
+    p.oppSold = true;
+    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+    this.engine.broadcastTrade(oppSide, 'sell', sellPrice, label);
+    this.engine.log('strategy', `Paper opp ${oppSide.toUpperCase()} sold @ ${sellPrice.toFixed(4)} [${label}]`);
+    if (p.mainExit !== null) this.realizePaperClose(p, 0, 0);
+    else this.engine.broadcastStrategyState();
+  }
+
+  /** emergency-opp take-profit: opp bid RISES to hedgeEmergencyOpp → sell opp. */
+  private tryFillEmergencyOppTakeProfit(): void {
+    const p = this.engine.state.pair;
+    if (p === null || p.mode !== 'paper') return;
+    if (p.oppEntryPrice === null || p.oppSold) return;   // need a held, unsold opp leg
+    if (this.engine.state.market !== null) {
+      const tRemaining = this.engine.state.market.endTs - Date.now() / 1000;
+      if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;   // hold-to-resolution
+    }
+    const oppBids = p.mainSide === 'up' ? this.engine.state.downBids : this.engine.state.upBids;
+    if (oppBids.size === 0) return;
+    let bestOppBid = -Infinity; for (const k of oppBids.keys()) if (k > bestOppBid) bestOppBid = k;
+    const sellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
+    if (bestOppBid < sellLimit) return;   // fills only when opp bid has RISEN to the limit
+    this.sellOppLeg(p, sellLimit, 'opp-exit');
   }
 
   /**
@@ -104,75 +177,11 @@ export class PaperExecutor implements IExecutor {
     this.engine.broadcastStrategyState();
   }
 
-  /**
-   * After an emergency exit on the main leg, the opp leg unwinds as a resting
-   * limit sell at hedgeEmergencyOpp (default 0.57). Poll the opp bid; when it
-   * reaches the limit, fill the opp sell at the limit price and close the pair.
-   * Synchronous (no latency) — mirrors the limit-order semantics of
-   * tryFillPendingOpp on the buy side.
-   */
-  private tryFillPendingOppSell(): void {
-    const p = this.engine.state.pair;
-    if (p === null) return;
-    if (p.mainExit === null) return;        // pair is fully open, not half-closed
-    if (p.oppEntryPrice === null) return;   // defensive — shouldn't happen here
-
-    // Same hold-to-resolution gate as checkPaperExits — once we're in the
-    // final N seconds, ride out to settlement.
-    if (this.engine.state.market !== null) {
-      const tRemaining = this.engine.state.market.endTs - Date.now() / 1000;
-      if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
-    }
-
-    const oppBids = p.mainSide === 'up' ? this.engine.state.downBids : this.engine.state.upBids;
-    if (oppBids.size === 0) return;
-
-    const maxKey = (m: Map<number, number>) => {
-      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
-    };
-
-    const sellLimit  = p.mainExit.oppSellLimit;
-    const bestOppBid = maxKey(oppBids);
-    if (bestOppBid < sellLimit) return;
-
-    // Fill opp sell at the limit price.
-    const oppGross    = p.sizeShares * sellLimit;
-    const oppFee      = this.takerFee(p.sizeShares, sellLimit);
-    const oppProceeds = oppGross - oppFee;
-
-    // Compute final round-trip PnL for the whole pair.
-    const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
-    const buyOppCost = p.sizeShares * (p.oppEntryPrice as number);
-    const buyOppFee  = this.takerFee(p.sizeShares, p.oppEntryPrice as number);
-    const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
-    const totalProceeds = p.mainExit.proceeds + oppProceeds;
-    const pnl = totalProceeds - totalCost;
-
-    this.engine.state.paperBalance     += oppProceeds;
-    this.engine.state.paperRealizedPnl += pnl;
-    this.engine.recordPnlPoint();
-    this.engine.state.pair = null;
-
-    const heldFor = (Date.now() / 1000) - p.mainExit.ts;
-    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-    const sign = pnl >= 0 ? '+' : '';
-    const cum = this.engine.state.paperRealizedPnl;
-    const cumSign = cum >= 0 ? '+' : '';
-    this.engine.log('strategy',
-      `Paper opp leg sold ${oppSide.toUpperCase()} @ ${sellLimit.toFixed(4)} ` +
-      `(${heldFor.toFixed(1)}s after main emergency) fee $${oppFee.toFixed(4)} ` +
-      `pair PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
-      `bal $${this.engine.state.paperBalance.toFixed(2)}`);
-    this.engine.broadcastTrade(oppSide, 'sell', sellLimit, 'opp-exit');
-    this.engine.broadcastStrategyState();
-  }
-
   doPaperFill(a: Action): void {
     const now = Date.now() / 1000;
     const minKey = (m: Map<number, number>) => {
       let r = Infinity; for (const k of m.keys()) if (k < r) r = k; return r;
     };
-    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
     if (a.kind === 'BuyPair') {
       const mainAsks = a.mainSide === 'up' ? this.engine.state.upAsks : this.engine.state.downAsks;
@@ -206,6 +215,7 @@ export class PaperExecutor implements IExecutor {
         sizeShares, entryTs: now, trigger: a.trigger,
         mainExit: null,
         mode: 'paper',
+        restingProceeds: 0,
       };
       this.engine.log('strategy',
         `Paper BuyPair main ${a.mainSide.toUpperCase()} @ ${mainEntryPrice.toFixed(4)} ` +
@@ -219,162 +229,43 @@ export class PaperExecutor implements IExecutor {
     if (a.kind === 'SellPair') {
       const p = this.engine.state.pair;
       if (p === null) return;
-
-      if (a.reason === 'resolution') {
-        const ref = this.engine.state.chainlinkPrice > 0 ? this.engine.state.chainlinkPrice : this.engine.state.btcPrice;
-        const upWon  = ref > this.engine.state.targetPrice;
-        const mainWon = (p.mainSide === 'up') === upWon;
-        const oppHeld = p.oppEntryPrice !== null;
-        const halfClosed = p.mainExit !== null;
-        // Main payout only if main was still held at resolution. If main was
-        // emergency-sold earlier, its cash was already credited via mainExit.
-        const mainPayout = (!halfClosed && mainWon) ? p.sizeShares : 0;
-        const oppWon     = oppHeld && !mainWon;
-        const oppPayout  = oppWon  ? p.sizeShares : 0;
-        const settlementProceeds = mainPayout + oppPayout;
-
-        const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
-        const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
-        const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
-        const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
-        // Total proceeds = main exit (if half-closed) + resolution payouts.
-        const totalProceeds = (halfClosed ? (p.mainExit as NonNullable<typeof p.mainExit>).proceeds : 0) + settlementProceeds;
-        const pnl = totalProceeds - totalCost;
-
-        this.engine.state.paperBalance     += settlementProceeds;
-        this.engine.state.paperRealizedPnl += pnl;
-        this.engine.recordPnlPoint();
-        this.engine.state.pair = null;
-        const sign = pnl >= 0 ? '+' : '';
-        const cum = this.engine.state.paperRealizedPnl;
-        const cumSign = cum >= 0 ? '+' : '';
-        const tag = halfClosed ? 'resolution after emergency' : 'resolution';
-        this.engine.log('strategy',
-          `Paper SellPair [${tag}] main ${p.mainSide.toUpperCase()} ${mainWon ? 'WON' : 'LOST'} ` +
-          `(ref ${ref.toFixed(2)} vs target ${this.engine.state.targetPrice.toFixed(2)}) ` +
-          `proceeds $${totalProceeds.toFixed(2)} cost $${totalCost.toFixed(2)} ` +
-          `PnL ${sign}$${pnl.toFixed(2)} cum ${cumSign}$${cum.toFixed(2)} ` +
-          `bal $${this.engine.state.paperBalance.toFixed(2)}`);
-        // Settlement markers for each leg still held at resolution. Main only
-        // gets a marker if it wasn't already emergency-sold (halfClosed=false).
-        if (!halfClosed) {
-          this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
-        }
-        if (oppHeld) {
-          const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-          this.engine.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
-        }
-        this.engine.broadcastStrategyState();
-        return;
-      }
+      const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+      const maxKey = (m: Map<number, number>) => { let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r; };
 
       if (a.reason === 'emergency') {
-        // Sell main immediately at the emergency limit. Two sub-cases for the
-        // opp leg:
-        //   1) Opp was already bought at entry-time oppLimit → half-close the
-        //      pair, set an opp-sell limit at hedgeEmergencyOpp. The opp leg
-        //      unwinds via tryFillPendingOppSell.
-        //   2) Opp was never bought → close the pair fully at the wider
-        //      unhedgedEmergencyMain price (Strategy.md §2.2-2 — 30¢ default).
-        //      No salvage opp buy: main sells, pair clears.
-        const oppHeld = p.oppEntryPrice !== null;
-        const mainSellPrice = oppHeld
-          ? STRAT_CFG.hedgeEmergencyMain   / 100
-          : STRAT_CFG.unhedgedEmergencyMain / 100;
-        const mainGross     = p.sizeShares * mainSellPrice;
-        const mainFee       = this.takerFee(p.sizeShares, mainSellPrice);
-        const mainProceeds  = mainGross - mainFee;
-
-        this.engine.state.paperBalance += mainProceeds;
-
-        const oppSide = p.mainSide === 'up' ? 'DOWN' : 'UP';
-        if (oppHeld) {
-          const oppSellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
-          this.engine.state.pair = {
-            ...p,
-            mainExit: {
-              sellPrice:    mainSellPrice,
-              proceeds:     mainProceeds,
-              oppSellLimit,
-              ts:           now,
-            },
-          };
-          this.engine.log('strategy',
-            `Paper SellPair [emergency] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-            `fee $${mainFee.toFixed(4)} proceeds $${mainProceeds.toFixed(2)} — ` +
-            `opp ${oppSide} pending sell @ ${oppSellLimit.toFixed(4)} ` +
-            `bal $${this.engine.state.paperBalance.toFixed(2)}`);
-        } else {
-          // No opp held → close pair fully. Realize PnL on main-only round-trip.
-          const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
-          const totalCost  = STRAT_CFG.sizeUsd + buyMainFee;
-          const pnl        = mainProceeds - totalCost;
-          this.engine.state.paperRealizedPnl += pnl;
-          this.engine.recordPnlPoint();
-          this.engine.state.pair = null;
-          const sign = pnl >= 0 ? '+' : '';
-          const cum = this.engine.state.paperRealizedPnl;
-          const cumSign = cum >= 0 ? '+' : '';
-          this.engine.log('strategy',
-            `Paper SellPair [emergency] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-            `fee $${mainFee.toFixed(4)} (no opp) ` +
-            `proceeds $${mainProceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
-            `cum ${cumSign}$${cum.toFixed(2)} bal $${this.engine.state.paperBalance.toFixed(2)}`);
-        }
-        this.engine.broadcastTrade(p.mainSide, 'sell', mainSellPrice, 'emergency');
-        this.engine.broadcastStrategyState();
+        if (p.mainExit !== null) return;   // already stopped
+        const mainBids = p.mainSide === 'up' ? this.engine.state.upBids : this.engine.state.downBids;
+        const bestBid = mainBids.size > 0 ? maxKey(mainBids) : (STRAT_CFG.unhedgedEmergencyMain / 100);
+        const sellPrice = clamp(bestBid, 0.01, 0.99);
+        this.sellMainLeg(p, sellPrice, 'emergency');
         return;
       }
 
-      // profit exit — sell both legs atomically at limit prices.
-      const mainSellPrice = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
-      const sellMainCents = mainSellPrice * 100;
-      const inverseCents  = 100 - sellMainCents;
-      const sellOppCents  = inverseCents < STRAT_CFG.hedgeOppFloorTrigger
-        ? STRAT_CFG.hedgeOppFloor
-        : 100 - p.mainEntryPrice * 100 - STRAT_CFG.hedgeDeltaOpp;
-      const oppSellPrice  = clamp(sellOppCents, 1, 99) / 100;
+      if (a.reason === 'oppStop') {
+        if (p.oppEntryPrice === null || p.oppSold) return;
+        const oppBids = p.mainSide === 'up' ? this.engine.state.downBids : this.engine.state.upBids;
+        const bestBid = oppBids.size > 0 ? maxKey(oppBids) : (STRAT_CFG.oppStopFloor / 100);
+        const sellPrice = clamp(bestBid, 0.01, 0.99);
+        this.sellOppLeg(p, sellPrice, 'opp-exit');
+        return;
+      }
 
-      const mainGross = p.sizeShares * mainSellPrice;
-      const mainFee   = this.takerFee(p.sizeShares, mainSellPrice);
-      let oppGross = 0, oppFee = 0;
+      // resolution — settle whichever legs are still held.
+      const ref = this.engine.state.chainlinkPrice > 0 ? this.engine.state.chainlinkPrice : this.engine.state.btcPrice;
+      const upWon = ref > this.engine.state.targetPrice;
+      const mainWon = (p.mainSide === 'up') === upWon;
       const oppHeld = p.oppEntryPrice !== null;
-      if (oppHeld) {
-        oppGross = p.sizeShares * oppSellPrice;
-        oppFee   = this.takerFee(p.sizeShares, oppSellPrice);
-      }
-      const proceeds = mainGross - mainFee + oppGross - oppFee;
-
-      const buyMainFee = this.takerFee(p.sizeShares, p.mainEntryPrice);
-      const buyOppCost = oppHeld ? p.sizeShares * (p.oppEntryPrice as number) : 0;
-      const buyOppFee  = oppHeld ? this.takerFee(p.sizeShares, (p.oppEntryPrice as number)) : 0;
-      const totalCost  = STRAT_CFG.sizeUsd + buyMainFee + buyOppCost + buyOppFee;
-      const pnl = proceeds - totalCost;
-
-      this.engine.state.paperBalance     += proceeds;
-      this.engine.state.paperRealizedPnl += pnl;
-      this.engine.recordPnlPoint();
-      // Stamp the profit-exit time so computeActions can enforce the post-
-      // profit cooldown (Strategy.md line 74).
-      this.engine.state.lastProfitExitTs = now;
-      this.engine.state.pair = null;
-      const sign = pnl >= 0 ? '+' : '';
-      const cum = this.engine.state.paperRealizedPnl;
-      const cumSign = cum >= 0 ? '+' : '';
-      const oppLogPart = oppHeld
-        ? `+ opp @ ${oppSellPrice.toFixed(4)} fee $${oppFee.toFixed(4)}`
-        : '(no opp)';
-      this.engine.log('strategy',
-        `Paper SellPair [profit] main ${p.mainSide.toUpperCase()} @ ${mainSellPrice.toFixed(4)} ` +
-        `fee $${mainFee.toFixed(4)} ${oppLogPart} ` +
-        `proceeds $${proceeds.toFixed(2)} PnL ${sign}$${pnl.toFixed(2)} ` +
-        `cum ${cumSign}$${cum.toFixed(2)} bal $${this.engine.state.paperBalance.toFixed(2)}`);
-      this.engine.broadcastTrade(p.mainSide, 'sell', mainSellPrice, 'profit');
-      if (oppHeld) {
+      const oppWon = oppHeld && !mainWon;
+      const mainStillHeld = p.mainExit === null;
+      const oppStillHeld = oppHeld && !p.oppSold;
+      const mainSettlement = (mainStillHeld && mainWon) ? p.sizeShares : 0;
+      const oppSettlement = (oppStillHeld && oppWon) ? p.sizeShares : 0;
+      if (mainStillHeld) this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
+      if (oppStillHeld) {
         const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-        this.engine.broadcastTrade(oppSide, 'sell', oppSellPrice, 'profit-opp');
+        this.engine.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
       }
-      this.engine.broadcastStrategyState();
+      this.realizePaperClose(p, mainSettlement, oppSettlement);
       return;
     }
   }

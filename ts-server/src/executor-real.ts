@@ -45,8 +45,10 @@ export class RealExecutor implements IExecutor {
   }
 
   /**
-   * Opp BUY filled → upgrade from unhedged to hedged. Cancels the unhedged
-   * emergency-main resting order and posts the hedged trio. Idempotent.
+   * Opp BUY filled → upgrade unhedged → hedged. Posts the resting emergency-opp
+   * take-profit (fills when the opp bid RISES to hedgeEmergencyOpp). The main
+   * stop-loss and the opp-leg stop-loss are reactive (engine.checkExits), so
+   * nothing else is posted here. Idempotent.
    */
   async onOppFilled(p: NonNullable<EngineState['pair']>): Promise<void> {
     if (p.mode !== 'real') return;
@@ -56,44 +58,9 @@ export class RealExecutor implements IExecutor {
 
     const s = this.engine.state;
     if (s.market === null) return;
-    const mainToken = p.mainSide === 'up' ? s.market.upToken : s.market.downToken;
     const oppToken = p.mainSide === 'up' ? s.market.downToken : s.market.upToken;
-
-    // 1) Cancel the unhedged emergency-main resting order.
-    if (p.mainEmergencyOrderID && p.mainEmergencyOrderID.length > 0) {
-      try {
-        await this.engine.clob.cancelOrders([p.mainEmergencyOrderID]);
-        this.engine.log('strategy',
-          `Real hedge upgrade: cancelled unhedged emergency main ` +
-          `(orderID ${p.mainEmergencyOrderID.slice(-8)})`);
-      } catch (e) {
-        this.engine.log('strategy',
-          `Real hedge upgrade: cancel unhedged emergency main FAILED: ` +
-          `${e instanceof Error ? e.message : String(e)}`, 'warn');
-      }
-      p.mainEmergencyOrderID = undefined;
-    }
-
-    // 2) Repost emergency main at the hedged price.
-    const hedgedMainPrice = STRAT_CFG.hedgeEmergencyMain / 100;
     const emergencyOppPrice = STRAT_CFG.hedgeEmergencyOpp / 100;
-    const sellOppCents = 5;   // profit-opp price (preserved from prior buyPair logic)
-    const profitOppPrice = Math.max(0.01, Math.min(0.99, sellOppCents / 100));
 
-    try {
-      const mainSigned = await this.pipeline.signLimit('emergencyMain', {
-        side: 'SELL', tokenID: mainToken, price: hedgedMainPrice, size: p.sizeShares,
-      });
-      const resp = await this.engine.clob.postOrder(mainSigned, OrderType.GTC);
-      p.mainEmergencyOrderID = String(resp.orderID ?? '');
-      p.mainEmergencyLimit = hedgedMainPrice;
-    } catch (e) {
-      this.engine.log('strategy',
-        `Real hedge upgrade: repost emergency main FAILED: ` +
-        `${e instanceof Error ? e.message : String(e)}`, 'error');
-    }
-
-    // 3) Post emergency opp.
     try {
       const oppSigned = await this.pipeline.signLimit('emergencyOpp', {
         side: 'SELL', tokenID: oppToken, price: emergencyOppPrice, size: p.sizeShares,
@@ -101,29 +68,14 @@ export class RealExecutor implements IExecutor {
       const resp = await this.engine.clob.postOrder(oppSigned, OrderType.GTC);
       p.emergencyOppOrderID = String(resp.orderID ?? '');
       p.emergencyOppLimit = emergencyOppPrice;
+      this.engine.log('strategy',
+        `Real hedge upgrade: emergency-opp take-profit @ ${emergencyOppPrice.toFixed(4)} posted ` +
+        `(orderID ${p.emergencyOppOrderID.slice(-8)})`);
     } catch (e) {
       this.engine.log('strategy',
         `Real hedge upgrade: post emergency opp FAILED: ` +
         `${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-
-    // 4) Post profit opp.
-    try {
-      const profitSigned = await this.pipeline.signLimit('profitOpp', {
-        side: 'SELL', tokenID: oppToken, price: profitOppPrice, size: p.sizeShares,
-      });
-      const resp = await this.engine.clob.postOrder(profitSigned, OrderType.GTC);
-      p.profitOppOrderID = String(resp.orderID ?? '');
-      p.profitOppLimit = profitOppPrice;
-    } catch (e) {
-      this.engine.log('strategy',
-        `Real hedge upgrade: post profit opp FAILED: ` +
-        `${e instanceof Error ? e.message : String(e)}`, 'error');
-    }
-
-    this.engine.log('strategy',
-      `Real hedge upgrade complete: emergency main @ ${hedgedMainPrice.toFixed(4)}, ` +
-      `emergency opp @ ${emergencyOppPrice.toFixed(4)}, profit opp @ ${profitOppPrice.toFixed(4)}`);
     this.engine.broadcastStrategyState();
   }
 
@@ -133,8 +85,9 @@ export class RealExecutor implements IExecutor {
     const s = this.engine.state;
     const p = s.pair;
     if (p === null) return;
-    // Real pairs only ever receive 'resolution' now (rotation-driven). Reactive
-    // profit/emergency exits are resting limit orders observed by the tracker.
+    // Reactive stop-losses dispatched from engine.checkExits.
+    if (a.reason === 'emergency') return this.fireMainStop(p);
+    if (a.reason === 'oppStop')  return this.fireOppStop(p);
     if (a.reason !== 'resolution') return;
 
     // Best-effort: clear any resting sells before the market resolves so they
@@ -185,20 +138,125 @@ export class RealExecutor implements IExecutor {
    */
   async cancelRestingSells(p: NonNullable<EngineState['pair']>): Promise<void> {
     if (this.engine.clob === null) return;
-    const ids = [p.mainEmergencyOrderID, p.emergencyOppOrderID, p.profitOppOrderID]
-      .filter((x): x is string => typeof x === 'string' && x.length > 0);
-    if (ids.length === 0) return;
+    // Only the emergency-opp take-profit rests now (emergency-main / profit-opp
+    // are reactive FAKs, not resting orders).
+    const id = p.emergencyOppOrderID;
+    if (!id || id.length === 0) return;
     try {
-      await this.engine.clob.cancelOrders(ids);
-      this.engine.log('strategy',
-        `Real: cancelled ${ids.length} resting sell order(s) [${ids.map(i => i.slice(-8)).join(',')}]`);
+      await this.engine.clob.cancelOrders([id]);
+      this.engine.log('strategy', `Real: cancelled resting emergency-opp (orderID ${id.slice(-8)})`);
     } catch (e) {
       this.engine.log('strategy',
         `Real: cancelRestingSells FAILED: ${e instanceof Error ? e.message : String(e)}`, 'warn');
     }
-    p.mainEmergencyOrderID = undefined;
     p.emergencyOppOrderID = undefined;
-    p.profitOppOrderID = undefined;
+  }
+
+  /**
+   * Main stop-loss: marketable FAK SELL of the main shares. Unhedged → cancel
+   * the resting opp BUY, close + realize PnL. Hedged → set mainExit; the opp
+   * leg unwinds via its take-profit / stop / resolution.
+   */
+  private async fireMainStop(p: NonNullable<EngineState['pair']>): Promise<void> {
+    const s = this.engine.state;
+    if (this.engine.clob === null || s.market === null) return;
+    if (p.mainExit !== null) return;             // already stopped
+    this.engine.inFlight.set('pair', { kind: 'SellPair', reason: 'emergency' });
+    try {
+      const mainToken = p.mainSide === 'up' ? s.market.upToken : s.market.downToken;
+      const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
+      let bestBid = 0; for (const k of mainBids.keys()) if (k > bestBid) bestBid = k;
+      const cap = bestBid > 0 ? Math.max(0.01, bestBid - 0.02) : STRAT_CFG.unhedgedEmergencyMain / 100;
+      let resp: any;
+      try {
+        const signed = await this.engine.clob.createMarketOrder({
+          tokenID: mainToken, price: cap, amount: p.sizeShares, side: 'SELL' as any, orderType: OrderType.FAK,
+        } as any);
+        resp = await this.engine.clob.postOrder(signed, OrderType.FAK);
+      } catch (e) {
+        this.engine.log('strategy',
+          `Real main stop FAK FAILED: ${e instanceof Error ? e.message : String(e)}; will retry`, 'error');
+        return;
+      }
+      const filled = Number(resp.makingAmount ?? 0);     // SELL: makingAmount = shares sold
+      const proceeds = Number(resp.takingAmount ?? 0);   // SELL: takingAmount = USDC received
+      if (filled <= 0) {
+        this.engine.log('strategy', `Real main stop ${p.mainSide.toUpperCase()} 0-fill; pair untouched`, 'warn');
+        return;
+      }
+      const price = proceeds / filled;
+      p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
+      p.mainExit = { sellPrice: price, proceeds, oppSellLimit: p.emergencyOppLimit ?? 0, ts: Date.now() / 1000 };
+      p.mainEmergencyOrderID = String(resp.orderID ?? '');
+      this.engine.broadcastTrade(p.mainSide, 'sell', price, 'emergency');
+      this.engine.log('strategy',
+        `Real main stop ${p.mainSide.toUpperCase()} sold ${filled.toFixed(2)}sh @ ${price.toFixed(4)} ` +
+        `proceeds $${proceeds.toFixed(2)}`);
+      if (p.oppEntryPrice === null) {
+        // Unhedged: cancel the resting opp BUY so it can't fill later, then close.
+        await this.cancelOppBuy(p);
+        const pnl = computeRealClosePnl(p, { mainSettlement: 0, oppSettlement: 0 });
+        s.realRealizedPnl += pnl;
+        s.lastProfitExitTs = pnl > 0 ? Date.now() / 1000 : s.lastProfitExitTs;
+        this.engine.recordPnlPoint();
+        s.pair = null;
+        if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
+        this.engine.log('strategy',
+          `Real main stop closed unhedged pair pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
+          `cum $${s.realRealizedPnl.toFixed(2)}`);
+      }
+      this.engine.broadcastStrategyState();
+    } finally {
+      this.engine.inFlight.delete('pair');
+    }
+  }
+
+  /**
+   * Opp stop-loss: marketable FAK SELL of the opp shares at the floor. Cancels
+   * the resting emergency-opp take-profit (we just sold the opp leg).
+   */
+  private async fireOppStop(p: NonNullable<EngineState['pair']>): Promise<void> {
+    const s = this.engine.state;
+    if (this.engine.clob === null || s.market === null) return;
+    if (p.oppEntryPrice === null || p.oppSold) return;
+    this.engine.inFlight.set('pair', { kind: 'SellPair', reason: 'oppStop' });
+    try {
+      const oppToken = p.mainSide === 'up' ? s.market.downToken : s.market.upToken;
+      const oppBids = p.mainSide === 'up' ? s.downBids : s.upBids;
+      let bestBid = 0; for (const k of oppBids.keys()) if (k > bestBid) bestBid = k;
+      const cap = bestBid > 0 ? Math.max(0.01, bestBid - 0.01) : STRAT_CFG.oppStopFloor / 100;
+      let resp: any;
+      try {
+        const signed = await this.engine.clob.createMarketOrder({
+          tokenID: oppToken, price: cap, amount: p.sizeShares, side: 'SELL' as any, orderType: OrderType.FAK,
+        } as any);
+        resp = await this.engine.clob.postOrder(signed, OrderType.FAK);
+      } catch (e) {
+        this.engine.log('strategy',
+          `Real opp stop FAK FAILED: ${e instanceof Error ? e.message : String(e)}; will retry`, 'error');
+        return;
+      }
+      const filled = Number(resp.makingAmount ?? 0);
+      const proceeds = Number(resp.takingAmount ?? 0);
+      if (filled <= 0) {
+        this.engine.log('strategy', `Real opp stop 0-fill; pair untouched`, 'warn');
+        return;
+      }
+      const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+      p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
+      p.oppSold = true;
+      // Cancel the resting emergency-opp take-profit — the opp leg is now gone.
+      if (p.emergencyOppOrderID) {
+        try { await this.engine.clob.cancelOrders([p.emergencyOppOrderID]); } catch { /* best-effort */ }
+        p.emergencyOppOrderID = undefined;
+      }
+      this.engine.broadcastTrade(oppSide, 'sell', proceeds / filled, 'opp-exit');
+      this.engine.log('strategy',
+        `Real opp stop ${oppSide.toUpperCase()} sold ${filled.toFixed(2)}sh @ ${(proceeds / filled).toFixed(4)}`);
+      this.engine.broadcastStrategyState();
+    } finally {
+      this.engine.inFlight.delete('pair');
+    }
   }
 
   /**
@@ -299,30 +357,20 @@ export class RealExecutor implements IExecutor {
       this.engine.broadcastTrade(a.mainSide, 'buy', mainEntryPrice, 'main');
       this.engine.broadcastStrategyState();
 
-      // Concurrent sign of opp BUY + the unhedged emergency-main SELL at the
-      // actual entry price + actual size. Both are postable now: the opp BUY
-      // needs USDC (held), the emergency main is a SELL on main shares (held
-      // from the FAK fill). profit-opp / emergency-opp are SELLs on opp shares
-      // we do not own yet — they post in onOppFilled once the opp BUY fills.
+      // Only the opp BUY rests at entry. The emergency-main stop-loss is
+      // reactive (engine.checkExits → SellPair 'emergency'). The opp-leg
+      // exits (emergency-opp take-profit + profit-opp stop) are wired once the
+      // opp BUY fills (onOppFilled / reactive checkExits).
       try {
         const mainEntryCents = mainEntryPrice * 100;
         const oppLimitCents = Math.max(1, Math.min(99, 99 - mainEntryCents - STRAT_CFG.hedgeOffset));
         const oppLimit = oppLimitCents / 100;
         s.pair.oppPostedLimit = oppLimit;
-
-        const emergencyMainPrice = STRAT_CFG.unhedgedEmergencyMain / 100;
-        s.pair.mainEmergencyLimit = emergencyMainPrice;
         s.pair.restingProceeds = 0;
 
-        const [oppSigned, emergencyMainSigned] = await Promise.all([
-          this.pipeline!.signLimit('opp', {
-            side: 'BUY', tokenID: oppToken, price: oppLimit, size: sizeShares,
-          }),
-          this.pipeline!.signLimit('emergencyMain', {
-            side: 'SELL', tokenID: mainToken, price: emergencyMainPrice, size: sizeShares,
-          }),
-        ]);
-
+        const oppSigned = await this.pipeline!.signLimit('opp', {
+          side: 'BUY', tokenID: oppToken, price: oppLimit, size: sizeShares,
+        });
         // Post the opp BUY. Wrapped so a post failure after the FAK fill leaves
         // the (real) main position intact for the tracker to reconcile.
         try {
@@ -336,21 +384,6 @@ export class RealExecutor implements IExecutor {
             `Real opp BUY post FAILED: ${e instanceof Error ? e.message : String(e)} — ` +
             `pair remains unhedged; manual intervention may be required`, 'error');
         }
-
-        // Post the unhedged emergency-main resting SELL.
-        try {
-          const emResp = await this.engine.clob!.postOrder(emergencyMainSigned, OrderType.GTC);
-          s.pair.mainEmergencyOrderID = String(emResp.orderID ?? '');
-          this.engine.log('strategy',
-            `Real emergency main ${a.mainSide.toUpperCase()} resting SELL @ ` +
-            `${emergencyMainPrice.toFixed(4)} (unhedged) posted ` +
-            `(orderID ${s.pair.mainEmergencyOrderID!.slice(-8)})`);
-        } catch (e) {
-          this.engine.log('strategy',
-            `Real emergency main resting SELL post FAILED: ` +
-            `${e instanceof Error ? e.message : String(e)}`, 'error');
-        }
-
         this.engine.broadcastStrategyState();
       } catch (e) {
         this.engine.log('strategy',

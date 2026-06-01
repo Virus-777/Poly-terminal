@@ -106,90 +106,55 @@ describe('workerRealFillTracker', () => {
     expect(onOppFilled).toHaveBeenCalled();
   });
 
-  it('credits restingProceeds and finalizes PnL on full close via a resting sell', async () => {
+  it('credits restingProceeds + finalizes PnL when emergency-opp take-profit fills (full close)', async () => {
     const e = eng();
     e.realExecutor = { onOppFilled: async () => {} } as any;
-    // Unhedged pair: only main held (9 sh @0.55), emergency-main resting @0.30.
+    // Main already stopped out (mainExit set, proceeds banked in restingProceeds);
+    // opp leg held with a resting emergency-opp take-profit @0.57.
     e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: null,
+      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: 0.30,
       sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
-      mainExit: null, mode: 'real', mainEmergencyOrderID: 'em-1',
-      mainEmergencyLimit: 0.30, restingProceeds: 0,
+      mainExit: { sellPrice: 0.30, proceeds: 0.30 * 9, oppSellLimit: 0.57, ts: 0 },
+      mode: 'real', emergencyOppOrderID: 'eo-1', emergencyOppLimit: 0.57,
+      restingProceeds: 0.30 * 9,
     };
     let first = true;
-    const getOpenOrders = vi.fn(async () => {
-      if (first) { first = false; return { data: [{ id: 'em-1', asset_id: '0xup', price: '0.30', size_matched: '0' }] }; }
-      return { data: [] };   // em-1 gone → emergency main filled
-    });
+    const getOpenOrders = vi.fn(async () =>
+      first ? (first = false, { data: [{ id: 'eo-1', asset_id: '0xdown', price: '0.57', size_matched: '0' }] }) : { data: [] });
     e.clob = { getOpenOrders } as any;
     const before = e.state.realRealizedPnl;
     const ctrl = new AbortController();
-    const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions: async () => [] });  // no shares left
+    const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions: async () => [] });   // both legs gone
     await new Promise((r) => setTimeout(r, 1200));
     ctrl.abort();
     await pr;
     expect(e.state.pair).toBeNull();
-    // proceeds 0.30*9, cost 0.55*9 → pnl ≈ -2.25
-    expect(e.state.realRealizedPnl).toBeCloseTo(before + (0.30 * 9 - 0.55 * 9), 4);
+    // proceeds = 0.30*9 (main stop) + 0.57*9 (opp tp); cost = 0.55*9 + 0.30*9
+    expect(e.state.realRealizedPnl).toBeCloseTo(before + ((0.30 * 9 + 0.57 * 9) - (0.55 * 9 + 0.30 * 9)), 4);
   });
 
   it('does NOT double-count PnL when the pair is closed mid-poll (race guard)', async () => {
     const e = eng();
-    e.realExecutor = { onOppFilled: async () => {}, cancelOppBuy: async () => {} } as any;
+    e.realExecutor = { onOppFilled: async () => {} } as any;
     e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: null,
+      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: 0.30,
       sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
-      mainExit: null, mode: 'real', mainEmergencyOrderID: 'em-1',
-      mainEmergencyLimit: 0.30, restingProceeds: 0,
+      mainExit: { sellPrice: 0.30, proceeds: 0.30 * 9, oppSellLimit: 0.57, ts: 0 },
+      mode: 'real', emergencyOppOrderID: 'eo-1', emergencyOppLimit: 0.57, restingProceeds: 0.30 * 9,
     };
     let firstOpen = true;
-    const getOpenOrders = vi.fn(async () => {
-      if (firstOpen) { firstOpen = false; return { data: [{ id: 'em-1', asset_id: '0xup', price: '0.30', size_matched: '0' }] }; }
-      return { data: [] };   // em-1 gone on 2nd poll
-    });
+    const getOpenOrders = vi.fn(async () =>
+      firstOpen ? (firstOpen = false, { data: [{ id: 'eo-1', asset_id: '0xdown', price: '0.57', size_matched: '0' }] }) : { data: [] });
     e.clob = { getOpenOrders } as any;
     const before = e.state.realRealizedPnl;
-    // Simulate the resolution path nulling the pair DURING the 2nd poll's awaits.
+    // Resolution path nulls the pair DURING the 2nd poll's awaits.
     let posCalls = 0;
-    const fetchPositions = async () => {
-      posCalls++;
-      if (posCalls >= 2) { e.state.pair = null; }   // pair closed by resolution mid-poll
-      return [];
-    };
+    const fetchPositions = async () => { posCalls++; if (posCalls >= 2) { e.state.pair = null; } return []; };
     const ctrl = new AbortController();
     const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions });
     await new Promise((r) => setTimeout(r, 1200));
     ctrl.abort();
     await pr;
-    // Tracker must NOT have recorded PnL against the stale pair.
-    expect(e.state.realRealizedPnl).toBe(before);
-  });
-
-  it('cancels the resting opp BUY when an unhedged emergency-main fills', async () => {
-    const e = eng();
-    const cancelOppBuy = vi.fn(async () => {});
-    e.realExecutor = { onOppFilled: async () => {}, cancelOppBuy } as any;
-    e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: null,   // UNHEDGED
-      sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
-      mainExit: null, mode: 'real', oppOrderID: 'opp-1',
-      mainEmergencyOrderID: 'em-1', mainEmergencyLimit: 0.30, restingProceeds: 0,
-    };
-    let firstOpen = true;
-    const getOpenOrders = vi.fn(async () => {
-      if (firstOpen) { firstOpen = false; return { data: [
-        { id: 'em-1', asset_id: '0xup', price: '0.30', size_matched: '0' },
-        { id: 'opp-1', asset_id: '0xdown', price: '0.39', size_matched: '0' },
-      ] }; }
-      return { data: [{ id: 'opp-1', asset_id: '0xdown', price: '0.39', size_matched: '0' }] };  // em-1 gone, opp-1 still resting
-    });
-    e.clob = { getOpenOrders } as any;
-    const ctrl = new AbortController();
-    // main shares gone (sold), opp shares still 0 (opp BUY unfilled)
-    const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions: async () => [] });
-    await new Promise((r) => setTimeout(r, 1200));
-    ctrl.abort();
-    await pr;
-    expect(cancelOppBuy).toHaveBeenCalled();
+    expect(e.state.realRealizedPnl).toBe(before);   // guard prevented a second PnL credit
   });
 });

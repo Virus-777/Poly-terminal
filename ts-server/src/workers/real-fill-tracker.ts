@@ -64,11 +64,12 @@ export async function workerRealFillTracker(
     const mainShares = positions.find((x) => x.asset === mainToken)?.size ?? 0;
     const oppShares  = positions.find((x) => x.asset === oppToken)?.size  ?? 0;
 
-    const tracked: Array<['opp' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency', string | undefined]> = [
+    // Only the opp BUY and the resting emergency-opp take-profit are tracked
+    // here. emergency-main and the opp stop-loss are reactive FAKs (accounted
+    // by the executor at fire time), not resting orders.
+    const tracked: Array<['opp' | 'emergencyOpp', string | undefined]> = [
       ['opp',           p.oppOrderID],
-      ['profitOpp',     p.profitOppOrderID],
       ['emergencyOpp',  p.emergencyOppOrderID],
-      ['mainEmergency', p.mainEmergencyOrderID],
     ];
 
     for (const [intent, id] of tracked) {
@@ -92,7 +93,7 @@ export async function workerRealFillTracker(
 
 async function handleLegFill(
   engine: BotEngine,
-  intent: 'opp' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency',
+  intent: 'opp' | 'emergencyOpp',
   p: NonNullable<BotEngine['state']['pair']>,
   oppShares: number,
   mainShares: number,
@@ -105,35 +106,21 @@ async function handleLegFill(
     engine.log('strategy',
       `Real tracker: opp BUY filled ${oppSide.toUpperCase()} ` +
       `(orderID ${p.oppOrderID?.slice(-8) ?? '?'})`);
-    // Upgrade unhedged → hedged.
+    // Upgrade unhedged → hedged (posts the emergency-opp take-profit).
     await engine.realExecutor.onOppFilled?.(p);
     return;
   }
 
-  // A resting SELL filled → credit proceeds at its known limit price and mark
-  // which leg sold (for the resolution settlement calc).
-  if (intent === 'mainEmergency') {
-    const price = p.mainEmergencyLimit ?? 0;
-    p.restingProceeds = (p.restingProceeds ?? 0) + price * p.sizeShares;
-    // Set mainExit so the I2 guard + resolution "main still held" logic agree.
-    p.mainExit = { sellPrice: price, proceeds: price * p.sizeShares, oppSellLimit: p.emergencyOppLimit ?? 0, ts: Date.now() / 1000 };
-    p.mainEmergencyOrderID = undefined;
-    engine.broadcastTrade(p.mainSide, 'sell', price, 'emergency');
-    engine.log('strategy', `Real tracker: emergency main filled @ ${price.toFixed(4)}`);
-    // Unhedged emergency-main fill: the opp BUY (if still resting) must be
-    // cancelled so it can't fill into an untracked, unhedged opp leg.
-    if (p.oppEntryPrice === null && p.oppOrderID) {
-      await engine.realExecutor.cancelOppBuy?.(p);
-    }
-  } else if (intent === 'emergencyOpp' || intent === 'profitOpp') {
-    const price = intent === 'emergencyOpp' ? (p.emergencyOppLimit ?? 0) : (p.profitOppLimit ?? 0);
+  // The resting emergency-opp take-profit filled (opp bid rose to its limit) →
+  // credit proceeds at the known limit price and mark the opp leg sold.
+  if (intent === 'emergencyOpp') {
+    const price = p.emergencyOppLimit ?? 0;
     p.restingProceeds = (p.restingProceeds ?? 0) + price * p.sizeShares;
     p.oppSold = true;
-    if (intent === 'emergencyOpp') p.emergencyOppOrderID = undefined;
-    else p.profitOppOrderID = undefined;
+    p.emergencyOppOrderID = undefined;
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-    engine.broadcastTrade(oppSide, 'sell', price, intent === 'emergencyOpp' ? 'opp-exit' : 'profit-opp');
-    engine.log('strategy', `Real tracker: ${intent} filled @ ${price.toFixed(4)}`);
+    engine.broadcastTrade(oppSide, 'sell', price, 'opp-exit');
+    engine.log('strategy', `Real tracker: emergency-opp take-profit filled @ ${price.toFixed(4)}`);
   }
 
   // Full close → finalize realized PnL (no settlement: nothing held).
