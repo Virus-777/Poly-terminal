@@ -601,14 +601,19 @@ export class BotEngine {
   }
 
   /**
-   * Append a `[ts, paperRealizedPnl]` point whenever the cumulative PnL
-   * actually moves. Call from each site that mutates paperRealizedPnl.
+   * Append a `[ts, totalRealizedPnl]` point whenever cumulative realized PnL
+   * actually moves, where total = paperRealizedPnl + realRealizedPnl. Call
+   * from each site that mutates either realized-PnL field. Charting the sum
+   * matches the frontend, which builds live points from `paper+real` — a
+   * paper-only session has realRealizedPnl=0 (and vice-versa), so the active
+   * mode's curve is charted either way.
    */
   /** public for executor access */
   recordPnlPoint(): void {
+    const total = this.state.paperRealizedPnl + this.state.realRealizedPnl;
     const last = this.state.pnlHistory[this.state.pnlHistory.length - 1];
-    if (last && last[1] === this.state.paperRealizedPnl) return;
-    this.state.pnlHistory.push([Date.now() / 1000, this.state.paperRealizedPnl]);
+    if (last && last[1] === total) return;
+    this.state.pnlHistory.push([Date.now() / 1000, total]);
     if (this.state.pnlHistory.length > PNL_HISTORY_CAP) {
       this.state.pnlHistory.splice(0, this.state.pnlHistory.length - PNL_HISTORY_CAP);
     }
