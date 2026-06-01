@@ -42,28 +42,29 @@ describe('RealExecutor.applyAction(BuyPair)', () => {
     STRAT_CFG.paperMode = false;
   });
 
-  it('posts main FAK and pre-signs opp + sell legs concurrently; state.pair populated from FAK response', async () => {
+  it('posts main FAK, opp BUY, and an unhedged emergency-main SELL at entry', async () => {
     const { eng, clob } = setupEngine();
+    eng.state.marketRotations.push(Date.now() / 1000 - 300);
     await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
 
-    // Main FAK was created + posted
-    expect(clob.createMarketOrder).toHaveBeenCalled();
-    expect(clob.postOrder).toHaveBeenCalled();
-
-    // Opp BUY was posted using the FAK response's actual size
-    const oppPostCall = clob.postOrder.mock.calls[1];
-    expect(oppPostCall).toBeDefined();
-
-    // pair populated from FAK response: 9 shares (takingAmount), makingAmount/takingAmount = 0.55
+    expect(clob.createMarketOrder).toHaveBeenCalled();   // main FAK signed
     const p = eng.state.pair!;
     expect(p).not.toBeNull();
     expect(p.mainSide).toBe('up');
     expect(p.sizeShares).toBeCloseTo(9, 6);
     expect(p.mainEntryPrice).toBeCloseTo(0.55, 4);
-    expect(p.oppEntryPrice).toBeNull();    // tracker fills this when opp matches
+    expect(p.oppEntryPrice).toBeNull();
     expect(p.mode).toBe('real');
     expect(p.mainOrderID).toBeDefined();
     expect(p.oppOrderID).toBeDefined();
+
+    // Emergency main rests at the UNHEDGED price from entry.
+    expect(p.mainEmergencyOrderID).toBeDefined();
+    expect(p.mainEmergencyLimit).toBeCloseTo(STRAT_CFG.unhedgedEmergencyMain / 100, 6);
+    expect(p.hedgedUpgraded).toBeFalsy();
+
+    // Three posts at entry: main FAK, opp BUY, emergency main. No more.
+    expect(clob.postOrder).toHaveBeenCalledTimes(3);
   });
 
   it('aborts cleanly when main FAK returns makingAmount=0 (no fill)', async () => {

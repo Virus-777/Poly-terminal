@@ -15,7 +15,7 @@ import { STRAT_CFG } from './config.js';
 export class RealExecutor implements IExecutor {
   private pipeline: OrderPipeline | null = null;
 
-  constructor(private readonly engine: BotEngine) {}
+  constructor(private readonly engine: BotEngine) { }
 
   async applyAction(a: Action): Promise<void> {
     // C5: Warmup gate — mirrors PaperExecutor. Block trades for first
@@ -26,7 +26,7 @@ export class RealExecutor implements IExecutor {
         'warn');
       return;
     }
-    
+
     if (this.engine.clob === null) {
       this.engine.log('strategy',
         `Real ${a.kind} skipped: clob client not available`, 'warn');
@@ -51,8 +51,6 @@ export class RealExecutor implements IExecutor {
     if (p === null) return;
 
     if (a.reason === 'resolution') {
-      // Mirror PaperExecutor.doPaperFill('resolution') but realize into
-      // realRealizedPnl. No SDK calls — settlement is automatic.
       const ref = s.chainlinkPrice > 0 ? s.chainlinkPrice : s.btcPrice;
       const upWon = ref > s.targetPrice;
       const mainWon = (p.mainSide === 'up') === upWon;
@@ -94,7 +92,7 @@ export class RealExecutor implements IExecutor {
       // posts would be rejected with "not enough balance" and spam the API.
       const alreadyPosted =
         (p.profitMainOrderID && p.profitMainOrderID.length > 0) ||
-        (p.profitOppOrderID  && p.profitOppOrderID.length > 0);
+        (p.profitOppOrderID && p.profitOppOrderID.length > 0);
       if (alreadyPosted) {
         if (!p.profitExitLoggedSkip) {
           this.engine.log('strategy',
@@ -108,19 +106,12 @@ export class RealExecutor implements IExecutor {
         this.engine.log('strategy', 'Real profit exit: pipeline empty — pair was not real-entered', 'warn');
         return;
       }
-      const profitMain = this.pipeline.getSigned('profitMain');
-      const profitOpp  = this.pipeline.getSigned('profitOpp');
+      const profitOpp = this.pipeline.getSigned('profitOpp');
       const oppHeld = p.oppEntryPrice !== null;
-      if (!profitMain) {
-        this.engine.log('strategy', 'Real profit exit: profitMain not pre-signed; skipping', 'warn');
-        return;
-      }
+      
       this.engine.inFlight.set('pair', a);
       try {
-        const batch = oppHeld && profitOpp
-          ? [{ order: profitMain, orderType: OrderType.GTC },
-             { order: profitOpp,  orderType: OrderType.GTC }]
-          : [{ order: profitMain, orderType: OrderType.GTC }];
+        const batch = [{ order: profitOpp, orderType: OrderType.GTC }];
         try {
           const resp = await this.engine.clob!.postOrders(batch as any);
           this.engine.log('strategy',
@@ -156,15 +147,21 @@ export class RealExecutor implements IExecutor {
         // We want fills from mainSellPrice down to bestBid - 0.02, so use Math.min (C4 fix).
         const sellCap = Math.min(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
         const mainToken = p.mainSide === 'up' ? s.market!.upToken : s.market!.downToken;
-        // Sign + post the fresh main FAK. Wrap in try/catch so SDK errors are
-        // visible to the strategy log and the next signal can retry.
+
+        const preEmergencyMain = oppHeld && this.pipeline
+          ? this.pipeline.getSigned('emergencyMain')
+          : null;
         let mainResp: any;
         try {
-          const freshMain = await this.engine.clob!.createMarketOrder({
-            tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
-            orderType: OrderType.FAK,
-          } as any);
-          mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
+          if (preEmergencyMain) {
+            mainResp = await this.engine.clob!.postOrder(preEmergencyMain, OrderType.FAK);
+          } else {
+            const freshMain = await this.engine.clob!.createMarketOrder({
+              tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
+              orderType: OrderType.FAK,
+            } as any);
+            mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
+          }
         } catch (e) {
           this.engine.log('strategy',
             `Real emergency main FAK FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
@@ -232,16 +229,6 @@ export class RealExecutor implements IExecutor {
     // Real-mode fills are observed by the worker, not on book updates.
   }
 
-  /**
-   * Capture orderIDs from a postOrders batch response. Per-order shape is
-   * { errorMsg, orderID, status, success }. The CLOB returns success:true
-   * at the transport level even when individual orders are rejected — the
-   * actual rejection lives in errorMsg. Treat non-empty errorMsg as
-   * rejection and DO NOT capture the (empty) orderID.
-   *
-   * If a slot already has a captured orderID (from a previous successful
-   * post), never overwrite it. Idempotent.
-   */
   private captureProfitOrderIDs(
     p: NonNullable<EngineState['pair']>,
     resp: any,
@@ -310,21 +297,12 @@ export class RealExecutor implements IExecutor {
     this.pipeline = new OrderPipeline(this.engine.clob!);
     try {
       const mainToken = a.mainSide === 'up' ? market.upToken : market.downToken;
-      const oppToken  = a.mainSide === 'up' ? market.downToken : market.upToken;
-      const sizeSharesEst = STRAT_CFG.sizeUsd / bestAsk;
+      const oppToken = a.mainSide === 'up' ? market.downToken : market.upToken;
 
-      // Kick off main FAK signing AND emergencyOpp pre-sign concurrently.
-      const [mainSigned, _ignored] = await Promise.all([
-        this.pipeline.signMainFak({
-          side: 'BUY', tokenID: mainToken,
-          amount: STRAT_CFG.sizeUsd, price: bestAsk,
-        }),
-        this.pipeline.signLimit('emergencyOpp', {
-          side: 'SELL', tokenID: oppToken,
-          price: STRAT_CFG.hedgeEmergencyOpp / 100,
-          size: sizeSharesEst,
-        }),
-      ]);
+      const mainSigned = await this.pipeline.signMainFak({
+        side: 'BUY', tokenID: mainToken,
+        amount: STRAT_CFG.sizeUsd, price: bestAsk,
+      });
 
       // Post main FAK and read fill from the response.
       const fakResp = await this.engine.clob!.postOrder(mainSigned, OrderType.FAK);
@@ -332,7 +310,7 @@ export class RealExecutor implements IExecutor {
       //   makingAmount = USDC paid (we offered USDC)
       //   takingAmount = shares received (we took shares)
       // (SELL is the inverse — see emergency branch.)
-      const usdcPaid       = Number(fakResp.makingAmount ?? 0);
+      const usdcPaid = Number(fakResp.makingAmount ?? 0);
       const sharesReceived = Number(fakResp.takingAmount ?? 0);
       if (sharesReceived <= 0) {
         this.engine.log('strategy',
@@ -342,14 +320,9 @@ export class RealExecutor implements IExecutor {
         this.pipeline = null;
         return;
       }
-      const sizeShares     = sharesReceived;
+      const sizeShares = sharesReceived;
       const mainEntryPrice = usdcPaid / sharesReceived;
 
-      // Sanity check: prices must be in the legal conditional-token range (0,1).
-      // If the derived value is outside this, the response was malformed or our
-      // interpretation is wrong — abort loudly before any downstream signing
-      // rejects (which crashes the process). Position is REAL on the CLOB; the
-      // abort leaves a stale order on chain that needs manual reconciliation.
       if (mainEntryPrice <= 0 || mainEntryPrice >= 1) {
         this.engine.log('strategy',
           `Real BuyPair: computed mainEntryPrice ${mainEntryPrice.toFixed(4)} out of (0,1) — abort. ` +
@@ -376,48 +349,32 @@ export class RealExecutor implements IExecutor {
       this.engine.broadcastTrade(a.mainSide, 'buy', mainEntryPrice, 'main');
       this.engine.broadcastStrategyState();
 
-      // Concurrent sign of opp BUY + profit/emergency sell legs at the
-      // actual entry price + actual size.
+      // Concurrent sign of opp BUY + the unhedged emergency-main SELL at the
+      // actual entry price + actual size. Both are postable now: the opp BUY
+      // needs USDC (held), the emergency main is a SELL on main shares (held
+      // from the FAK fill). profit-opp / emergency-opp are SELLs on opp shares
+      // we do not own yet — they post in onOppFilled once the opp BUY fills.
       try {
         const mainEntryCents = mainEntryPrice * 100;
-        const oppLimitCents  = Math.max(1, Math.min(99,
-          99 - mainEntryCents - STRAT_CFG.hedgeOffset));
+        const oppLimitCents = Math.max(1, Math.min(99, 99 - mainEntryCents - STRAT_CFG.hedgeOffset));
         const oppLimit = oppLimitCents / 100;
-        // Store the posted limit so the fill-tracker can use it as a proxy fill
-        // price instead of the 0 sentinel (C1 fix).
         s.pair.oppPostedLimit = oppLimit;
 
-        const sellMainCents = mainEntryCents + STRAT_CFG.hedgeDeltaMain;
-        const inverseCents  = 100 - sellMainCents;
-        const sellOppCents  = inverseCents < STRAT_CFG.hedgeOppFloorTrigger
-          ? STRAT_CFG.hedgeOppFloor
-          : 100 - mainEntryCents - STRAT_CFG.hedgeDeltaOpp;
+        const emergencyMainPrice = STRAT_CFG.unhedgedEmergencyMain / 100;
+        s.pair.mainEmergencyLimit = emergencyMainPrice;
+        s.pair.restingProceeds = 0;
 
-        const [oppSigned] = await Promise.all([
-          this.pipeline.signLimit('opp', {
+        const [oppSigned, emergencyMainSigned] = await Promise.all([
+          this.pipeline!.signLimit('opp', {
             side: 'BUY', tokenID: oppToken, price: oppLimit, size: sizeShares,
           }),
-          this.pipeline.signLimit('profitMain', {
-            side: 'SELL', tokenID: mainToken,
-            price: sellMainCents / 100, size: sizeShares,
-          }),
-          this.pipeline.signLimit('profitOpp', {
-            side: 'SELL', tokenID: oppToken,
-            price: Math.max(0.01, Math.min(0.99, sellOppCents / 100)),
-            size: sizeShares,
-          }),
-          // Re-sign emergencyOpp at the actual sizeShares now that we know it.
-          this.pipeline.signLimit('emergencyOpp', {
-            side: 'SELL', tokenID: oppToken,
-            price: STRAT_CFG.hedgeEmergencyOpp / 100,
-            size: sizeShares,
+          this.pipeline!.signLimit('emergencyMain', {
+            side: 'SELL', tokenID: mainToken, price: emergencyMainPrice, size: sizeShares,
           }),
         ]);
 
-        // Post the opp BUY immediately. Other limits stay in pipeline cache.
-        // Wrapped in try/catch (I1): if postOrder throws after the main FAK has
-        // already filled, the pair state is preserved (main position is real).
-        // The tracker / next-tick logic will notice the missing oppOrderID.
+        // Post the opp BUY. Wrapped so a post failure after the FAK fill leaves
+        // the (real) main position intact for the tracker to reconcile.
         try {
           const oppResp = await this.engine.clob!.postOrder(oppSigned, OrderType.GTC);
           s.pair.oppOrderID = String(oppResp.orderID ?? '');
@@ -429,15 +386,27 @@ export class RealExecutor implements IExecutor {
             `Real opp BUY post FAILED: ${e instanceof Error ? e.message : String(e)} — ` +
             `pair remains unhedged; manual intervention may be required`, 'error');
         }
+
+        // Post the unhedged emergency-main resting SELL.
+        try {
+          const emResp = await this.engine.clob!.postOrder(emergencyMainSigned, OrderType.GTC);
+          s.pair.mainEmergencyOrderID = String(emResp.orderID ?? '');
+          this.engine.log('strategy',
+            `Real emergency main ${a.mainSide.toUpperCase()} resting SELL @ ` +
+            `${emergencyMainPrice.toFixed(4)} (unhedged) posted ` +
+            `(orderID ${s.pair.mainEmergencyOrderID!.slice(-8)})`);
+        } catch (e) {
+          this.engine.log('strategy',
+            `Real emergency main resting SELL post FAILED: ` +
+            `${e instanceof Error ? e.message : String(e)}`, 'error');
+        }
+
         this.engine.broadcastStrategyState();
       } catch (e) {
         this.engine.log('strategy',
           `Real BuyPair: post-FAK signing/posting FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
           `Main shares (${sizeShares.toFixed(2)}) are HELD on the CLOB; pair state is partial. ` +
           `Real-fill-tracker may reconcile via positions; otherwise manual cleanup required.`, 'error');
-        // Leave s.pair set — the tracker can still observe the main position and
-        // try to recover. Don't clear it (that would forget about real shares).
-        // Pipeline cleared because cached signed orders are tied to wrong prices.
         this.pipeline?.clear();
         this.pipeline = null;
       }
