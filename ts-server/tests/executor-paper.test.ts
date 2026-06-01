@@ -380,6 +380,7 @@ describe('applyAction(BuyPair) — latency + dedupe', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     eng = new BotEngine();
+    eng.state.marketRotations.push(1);   // past warmup (gate checks length>0)
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -422,6 +423,7 @@ describe('checkPaperExits via flushOrderBook', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000_000_000_000));
     eng = new BotEngine();
+    eng.state.marketRotations.push(1);   // past warmup (gate checks length>0)
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -602,21 +604,20 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.pair).toBeNull();
   });
 
-  it('warmup blocks trades for the first 300s after start', () => {
+  it('warmup blocks trades until the first market rotation', () => {
     setMarket(eng, 1_000_000_000 + 3600);
-    (eng as unknown as { startedAt: number }).startedAt = Date.now() / 1000;
+    eng.state.marketRotations = [];                   // cold start: no market data yet
     eng.state.upAsks   = new Map([[0.50, 100]]);
     eng.state.downAsks = new Map([[0.40, 100]]);
 
-    vi.advanceTimersByTime(100_000);                  // t=100s — still in warmup
     eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
-    expect(eng.state.pair).toBeNull();
+    expect(eng.state.pair).toBeNull();                // blocked: no rotation yet
 
-    vi.advanceTimersByTime(201_000);                  // t=301s — past warmup
+    eng.state.marketRotations.push(Date.now() / 1000);  // first rotation arrives
     eng.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     vi.advanceTimersByTime(250);
-    expect(eng.state.pair).not.toBeNull();
+    expect(eng.state.pair).not.toBeNull();            // past warmup
   });
 });
 
