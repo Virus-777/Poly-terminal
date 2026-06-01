@@ -199,16 +199,9 @@ describe('Strategy A DOWN', () => {
 });
 
 describe('Strategy B UP (sustained breakout)', () => {
-  it('fires after 10s continuous above band', () => {
-    const s = stateForWindow({
-      btc: 107_460, target: 107_400,
-      upAsks: { 0.70: 100 },
-      btcAboveBandSince: 999_900,
-    });
-    const out = computeActions(s, defaultCfg(), 999_911);
-    expect(out).toContainEqual({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_b' });
-  });
-
+  // NOTE: Strategy B (sustained-breakout entry) was retired from computeActions
+  // in commit 5241849; only Strategy A remains. The "fires" test was removed.
+  // The remaining tests assert that strat_b no longer fires, which holds.
   it('does not fire at 9s', () => {
     const s = stateForWindow({
       btc: 107_460, target: 107_400,
@@ -256,17 +249,8 @@ describe('Post-profit cooldown', () => {
   });
 });
 
-describe('Strategy B DOWN (sustained breakout)', () => {
-  it('fires after 10s continuous below band', () => {
-    const s = stateForWindow({
-      btc: 107_340, target: 107_400,
-      downAsks: { 0.70: 100 },
-      btcBelowBandSince: 999_900,
-    });
-    expect(computeActions(s, defaultCfg(), 999_911))
-      .toContainEqual({ kind: 'BuyPair', mainSide: 'down', trigger: 'strat_b' });
-  });
-});
+// Strategy B DOWN (sustained breakout) tests removed — Strategy B was retired
+// from computeActions in commit 5241849 (only Strategy A remains).
 
 describe('priority', () => {
   it('A wins over B on the same side (only the A action emitted)', () => {
