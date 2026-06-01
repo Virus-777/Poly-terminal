@@ -33,6 +33,7 @@ function setupEngine(): { eng: BotEngine; clob: ReturnType<typeof mockClob> } {
   };
   eng.state.upAsks = new Map([[0.55, 100]]);
   eng.state.downAsks = new Map([[0.45, 100]]);
+  eng.state.marketRotations.push(Math.floor(Date.now() / 1000) - 300);
   eng.realExecutor = new RealExecutor(eng);
   return { eng, clob };
 }
@@ -44,7 +45,6 @@ describe('RealExecutor.applyAction(BuyPair)', () => {
 
   it('posts main FAK, opp BUY, and an unhedged emergency-main SELL at entry', async () => {
     const { eng, clob } = setupEngine();
-    eng.state.marketRotations.push(Date.now() / 1000 - 300);
     await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
 
     expect(clob.createMarketOrder).toHaveBeenCalled();   // main FAK signed
@@ -301,6 +301,7 @@ describe('C5 regression: warmup gate blocks real BuyPair immediately after start
 
   it('returns early without posting orders when engine just started', async () => {
     const { eng, clob } = setupEngine();
+    eng.state.marketRotations = [];   // simulate cold start: no market data yet
     // Simulate "just started" — startedAt is now, uptimeSeconds ≈ 0
     eng.startedAt = Date.now() / 1000;
     clob.postOrder.mockClear();
