@@ -29,6 +29,27 @@ export interface IExecutor {
    * this for opp-fill polling; real is a no-op (fills tracked in worker).
    */
   onOrderBookFlush(): void;
+
+  /**
+   * Real mode only. Called by real-fill-tracker when the opp BUY leg fills.
+   * Cancels the unhedged emergency-main order and posts the hedged trio
+   * (emergency main, emergency opp, profit opp). No-op / absent in paper mode.
+   */
+  onOppFilled?(p: import('./models.js').Pair): Promise<void>;
+
+  /**
+   * Real mode only. Cancels any resting profit/emergency SELL limits for the
+   * given pair and clears their order-ID fields. Used by the hold-final gate
+   * and resolution cleanup. No-op / absent in paper mode.
+   */
+  cancelRestingSells?(p: import('./models.js').Pair): Promise<void>;
+
+  /**
+   * Real mode only. Cancels the resting opp BUY order (if still unfilled) and
+   * clears its id. Called when an unhedged emergency-main fills so the opp BUY
+   * does not later fill into an untracked, unhedged position.
+   */
+  cancelOppBuy?(p: import('./models.js').Pair): Promise<void>;
 }
 
 /**

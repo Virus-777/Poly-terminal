@@ -2,6 +2,7 @@ import type { BotEngine } from '../engine.js';
 import { WALLET_ADDR } from '../config.js';
 import { fetchPositions as defaultFetchPositions } from '../api.js';
 import type { Position } from '../models.js';
+import { computeRealClosePnl } from '../real-pnl.js';
 
 type Deps = {
   fetchPositions?: (addr: string) => Promise<Position[]>;
@@ -50,6 +51,11 @@ export async function workerRealFillTracker(
     try { positions = await fetchPositions(WALLET_ADDR); }
     catch { positions = []; }
 
+    // Race guard: if the pair was closed/rotated (e.g. by sellPair('resolution'))
+    // while we awaited the RPCs above, this poll's `p` is stale. Bail so we don't
+    // record PnL a second time against a pair the resolution path already closed.
+    if (engine.state.pair !== p) { prevOpenIDs = new Set(); continue; }
+
     // Scope position counting to the current pair's market — match by token_id,
     // not by label. Otherwise, stranded positions from previous windows trigger
     // false "pair closed" detection.
@@ -58,9 +64,8 @@ export async function workerRealFillTracker(
     const mainShares = positions.find((x) => x.asset === mainToken)?.size ?? 0;
     const oppShares  = positions.find((x) => x.asset === oppToken)?.size  ?? 0;
 
-    const tracked: Array<['opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency', string | undefined]> = [
+    const tracked: Array<['opp' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency', string | undefined]> = [
       ['opp',           p.oppOrderID],
-      ['profitMain',    p.profitMainOrderID],
       ['profitOpp',     p.profitOppOrderID],
       ['emergencyOpp',  p.emergencyOppOrderID],
       ['mainEmergency', p.mainEmergencyOrderID],
@@ -69,34 +74,30 @@ export async function workerRealFillTracker(
     for (const [intent, id] of tracked) {
       if (!id) continue;
       if (prevOpenIDs.has(id) && !currentIDs.has(id)) {
-        // I2: Skip opp reconciliation if pair is half-closed (emergency main
-        // already sold). A late-filling opp BUY after emergency would create a
-        // phantom hedge with no planned unwind.
+        // I2: a late opp fill after the pair is half-closed would create a
+        // phantom hedge; skip opp reconciliation in that case.
         if (intent === 'opp' && p.mainExit !== null) continue;
-        handleLegFill(engine, intent, p, oppShares, mainShares);
+        await handleLegFill(engine, intent, p, oppShares, mainShares);
       }
     }
 
-    // Reconcile opp fill via position delta even if orderID wasn't tracked.
-    // I2: Same guard — skip if pair is already half-closed.
+    // Reconcile opp fill via position delta even if the orderID wasn't tracked.
     if (p.oppEntryPrice === null && p.mainExit === null && oppShares >= p.sizeShares - 0.5) {
-      handleLegFill(engine, 'opp', p, oppShares, mainShares);
+      await handleLegFill(engine, 'opp', p, oppShares, mainShares);
     }
 
     prevOpenIDs = currentIDs;
   }
 }
 
-function handleLegFill(
+async function handleLegFill(
   engine: BotEngine,
-  intent: 'opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency',
+  intent: 'opp' | 'profitOpp' | 'emergencyOpp' | 'mainEmergency',
   p: NonNullable<BotEngine['state']['pair']>,
   oppShares: number,
   mainShares: number,
-): void {
+): Promise<void> {
   if (intent === 'opp' && p.oppEntryPrice === null) {
-    // C1: Use the posted limit price as a proxy fill price (stored on pair at
-    // BuyPair time). Falls back to 0 only if somehow not set.
     p.oppEntryPrice = p.oppPostedLimit ?? 0;
     const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
     engine.broadcastTrade(oppSide, 'buy', p.oppEntryPrice, 'opp');
@@ -104,14 +105,48 @@ function handleLegFill(
     engine.log('strategy',
       `Real tracker: opp BUY filled ${oppSide.toUpperCase()} ` +
       `(orderID ${p.oppOrderID?.slice(-8) ?? '?'})`);
+    // Upgrade unhedged → hedged.
+    await engine.realExecutor.onOppFilled?.(p);
+    return;
   }
-  if (intent === 'profitMain' || intent === 'profitOpp' || intent === 'emergencyOpp' || intent === 'mainEmergency') {
-    // Detect pair close when main shares + opp shares = 0
-    if (mainShares <= 0.5 && oppShares <= 0.5) {
-      engine.state.pair = null;
-      engine.broadcastStrategyState();
-      engine.log('strategy', `Real tracker: pair closed (${intent} filled)`);
+
+  // A resting SELL filled → credit proceeds at its known limit price and mark
+  // which leg sold (for the resolution settlement calc).
+  if (intent === 'mainEmergency') {
+    const price = p.mainEmergencyLimit ?? 0;
+    p.restingProceeds = (p.restingProceeds ?? 0) + price * p.sizeShares;
+    // Set mainExit so the I2 guard + resolution "main still held" logic agree.
+    p.mainExit = { sellPrice: price, proceeds: price * p.sizeShares, oppSellLimit: p.emergencyOppLimit ?? 0, ts: Date.now() / 1000 };
+    p.mainEmergencyOrderID = undefined;
+    engine.broadcastTrade(p.mainSide, 'sell', price, 'emergency');
+    engine.log('strategy', `Real tracker: emergency main filled @ ${price.toFixed(4)}`);
+    // Unhedged emergency-main fill: the opp BUY (if still resting) must be
+    // cancelled so it can't fill into an untracked, unhedged opp leg.
+    if (p.oppEntryPrice === null && p.oppOrderID) {
+      await engine.realExecutor.cancelOppBuy?.(p);
     }
+  } else if (intent === 'emergencyOpp' || intent === 'profitOpp') {
+    const price = intent === 'emergencyOpp' ? (p.emergencyOppLimit ?? 0) : (p.profitOppLimit ?? 0);
+    p.restingProceeds = (p.restingProceeds ?? 0) + price * p.sizeShares;
+    p.oppSold = true;
+    if (intent === 'emergencyOpp') p.emergencyOppOrderID = undefined;
+    else p.profitOppOrderID = undefined;
+    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+    engine.broadcastTrade(oppSide, 'sell', price, intent === 'emergencyOpp' ? 'opp-exit' : 'profit-opp');
+    engine.log('strategy', `Real tracker: ${intent} filled @ ${price.toFixed(4)}`);
+  }
+
+  // Full close → finalize realized PnL (no settlement: nothing held).
+  if (mainShares <= 0.5 && oppShares <= 0.5) {
+    const pnl = computeRealClosePnl(p, { mainSettlement: 0, oppSettlement: 0 });
+    engine.state.realRealizedPnl += pnl;
+    engine.state.lastProfitExitTs = pnl > 0 ? Date.now() / 1000 : engine.state.lastProfitExitTs;
+    engine.recordPnlPoint();
+    engine.state.pair = null;
+    engine.broadcastStrategyState();
+    engine.log('strategy',
+      `Real tracker: pair closed via resting limits, pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
+      `cum $${engine.state.realRealizedPnl.toFixed(2)}`);
   }
 }
 
