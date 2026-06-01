@@ -68,6 +68,9 @@ const MARKET_HISTORY_CAP = 7200;   // ~120 min of 1/s book flushes
 const MARKET_ROTATIONS_CAP = 200;    // ~16 h of 5-min windows
 const PNL_HISTORY_CAP = 2000;   // ~2000 closed trades
 const TRADE_EVENTS_CAP = 2000;
+// Order-book flush coalescing window: collapse a burst of book updates into a
+// single `orderbook` event (and one checkExits pass) per this many ms.
+const OB_COALESCE_MS = 100;
 
 // Mirror of the frontend's computeMids one-sided helper. (bid+ask)/2 if both;
 // else whichever side has liquidity; else 0. Caller handles complement fallback.
@@ -418,7 +421,17 @@ export class BotEngine {
     });
   }
   markOrderBookDirty(): void {
-    this.flushOrderBook();
+    // Coalesce a burst of book updates into one flush per OB_COALESCE_MS. The
+    // first mark schedules the flush; subsequent marks within the window just
+    // re-arm the dirty flag, so the eventual flush broadcasts the latest book.
+    this.obDirty = true;
+    if (this.obTimer) return;
+    this.obTimer = setTimeout(() => {
+      this.obTimer = null;
+      if (!this.obDirty) return;
+      this.obDirty = false;
+      this.flushOrderBook();
+    }, OB_COALESCE_MS);
   }
 
   private flushOrderBook(): void {
