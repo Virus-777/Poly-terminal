@@ -493,17 +493,29 @@ export class BotEngine {
     // Reset warning flag once clob is available again.
     if (s.pair.mode !== 'real' || this.clob !== null) this.checkExitsClobWarned = false;
 
-    // Hold-to-resolution gate: inside the last N seconds of the window, don't
-    // sell anything — just let resolution decide. Settlement at rotation
-    // collects $1/sh from the winning leg(s) without paying taker fees.
     const tRemaining = s.market.endTs - Date.now() / 1000;
+    const p = s.pair;
+
+    // ── Real pairs: resting-limit model ──────────────────────────────────────
+    // No reactive bid-based dispatch — the resting GTC SELLs fill passively.
+    // In the final holdFinalSeconds, cancel them once so the position rides to
+    // resolution.
+    if (p.mode === 'real') {
+      if (tRemaining <= STRAT_CFG.holdFinalSeconds && !p.holdFinalCancelled) {
+        p.holdFinalCancelled = true;
+        void this.realExecutor.cancelRestingSells?.(p);
+      }
+      return;
+    }
+
+    // ── Paper pairs: reactive dispatch (unchanged) ───────────────────────────
+    // Hold-to-resolution gate: inside the last N seconds, don't sell anything.
     if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
 
     const maxKey = (m: Map<number, number>) => {
       let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
     };
 
-    const p = s.pair;
     const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
     if (mainBids.size === 0) return;
 
@@ -511,11 +523,6 @@ export class BotEngine {
     const sellMainLimit = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
     const emergencyMain = STRAT_CFG.hedgeEmergencyMain / 100;
 
-    // Direction-gate the emergency. The bid hitting the emergency threshold is
-    // necessary but not sufficient — we also require that BTC has actually
-    // crossed back through target in the direction opposite to our entry thesis.
-    // This prevents bailing on transient bid noise when the underlying call is
-    // still right. Skipped when target is not known yet.
     const btc = s.btcPrice;
     const target = s.targetPrice;
     const buffer = STRAT_CFG.emergencyReversalBuffer;
@@ -524,10 +531,6 @@ export class BotEngine {
       (p.mainSide === 'down' && btc > target + buffer)
     );
 
-    // Emergency threshold depends on whether the pair is hedged. Hedged pairs
-    // bail at hedgeEmergencyMain (recoverable via opp leg). Unhedged pairs use
-    // the wider unhedgedEmergencyMain safety net — normal volatility holds
-    // through to profit or resolution; only a catastrophic drop trips it.
     const oppHeld = p.oppEntryPrice !== null;
     const emergencyThreshold = oppHeld
       ? emergencyMain
