@@ -89,210 +89,45 @@ describe('RealExecutor.applyAction(BuyPair)', () => {
 describe('RealExecutor.applyAction(SellPair)', () => {
   beforeEach(() => { STRAT_CFG.paperMode = false; });
 
-  it('profit: posts the cached profitMain + profitOpp via postOrders batch', async () => {
+  it('resolution: no SDK posts; realRealizedPnl accumulates from settlement, pair cleared', async () => {
     const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    // Simulate that opp BUY filled (tracker would normally do this).
-    eng.state.pair!.oppEntryPrice = 0.30;
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(clob.postOrders).toHaveBeenCalled();
-    const args = clob.postOrders.mock.calls[0][0] as any[];
-    expect(args).toHaveLength(2);
-    expect(args.every(a => a.orderType === 'GTC')).toBe(true);
-  });
-
-  it('emergency (hedged): signs fresh main FAK with current best-bid cap, posts pre-signed emergencyOpp', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    // Best-bid for main collapsed
-    eng.state.upBids = new Map([[0.52, 50]]);
-    clob.createMarketOrder.mockClear();
-    clob.postOrder.mockClear();
-    clob.postOrder.mockResolvedValueOnce({ success: true, orderID: 'em', status: 'matched', makingAmount: '9', takingAmount: '4.68', errorMsg: '' });
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
-    expect(clob.createMarketOrder).toHaveBeenCalled();   // fresh main FAK signed
-    expect(clob.postOrder).toHaveBeenCalled();           // emergencyOpp posted
-    const p = eng.state.pair!;
-    expect(p.mainExit).not.toBeNull();
-  });
-
-  it('resolution: no SDK calls; realRealizedPnl accumulates, pair cleared', async () => {
-    const { eng, clob } = setupEngine();
+    (clob as any).cancelOrders = vi.fn(async () => ({ success: true }));
     eng.state.targetPrice = 100000;
     eng.state.chainlinkPrice = 100500;  // up wins
     await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
     eng.state.pair!.oppEntryPrice = 0.30;
     const beforePnl = eng.state.realRealizedPnl;
     clob.postOrder.mockClear();
-    clob.postOrders.mockClear();
     await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'resolution' });
     expect(clob.postOrder).not.toHaveBeenCalled();
-    expect(clob.postOrders).not.toHaveBeenCalled();
     expect(eng.state.pair).toBeNull();
-    expect(eng.state.realRealizedPnl).not.toBe(beforePnl);
+    // main (up) won @ entry 0.55, opp held @0.30: pnl = 1*9 - (0.55*9 + 0.30*9)
+    expect(eng.state.realRealizedPnl).toBeCloseTo(beforePnl + (9 - (0.55 * 9 + 0.30 * 9)), 4);
   });
 });
 
-// ── Bug-fix regression: postOrders error handling + orderID capture ───────────
-
-describe('Bug-fix: profit-exit error handling and orderID capture', () => {
+describe('RealExecutor.cancelRestingSells', () => {
   beforeEach(() => { STRAT_CFG.paperMode = false; });
 
-  it('profit: catches postOrders error and logs, leaves pair held for retry', async () => {
+  it('cancels the three resting SELL ids and clears them, leaves opp BUY', async () => {
     const { eng, clob } = setupEngine();
+    const cancelOrders = vi.fn(async (_ids: string[]) => ({ success: true }));
+    (clob as any).cancelOrders = cancelOrders;
     await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    clob.postOrders.mockRejectedValueOnce(new Error('insufficient balance'));
-    // applyAction must NOT throw — error gets caught + logged.
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    // Pair must still be open (the position is real; we haven't sold).
-    expect(eng.state.pair).not.toBeNull();
-    // inFlight is released so the next dispatch can retry.
-    expect(eng.inFlight.has('pair')).toBe(false);
-  });
-
-  it('profit: captures orderIDs from postOrders array response into pair', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    // Simulate the SDK response shape: array of OrderResponse-like objects.
-    clob.postOrders.mockResolvedValueOnce([
-      { success: true, orderID: 'profit-main-xyz', status: 'live' },
-      { success: true, orderID: 'profit-opp-abc',  status: 'live' },
-    ]);
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.pair!.profitMainOrderID).toBe('profit-main-xyz');
-    expect(eng.state.pair!.profitOppOrderID).toBe('profit-opp-abc');
-  });
-
-  it('emergency: catches main FAK error and leaves pair untouched', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    eng.state.upBids = new Map([[0.52, 50]]);
-    // The createMarketOrder call (signing) throws.
-    clob.createMarketOrder.mockRejectedValueOnce(new Error('signature timeout'));
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.pair!.mainExit).toBeNull();   // not corrupted
-    expect(eng.inFlight.has('pair')).toBe(false);
-  });
-});
-
-// ── Idempotency + per-order errorMsg regression tests ─────────────────────────
-
-describe('Bug-fix: profit-exit idempotency and per-order errorMsg parsing', () => {
-  beforeEach(() => { STRAT_CFG.paperMode = false; });
-
-  it('profit: skip when orderID already captured (idempotent across checkExits firings)', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    // First profit attempt: succeeds, captures orderID.
-    clob.postOrders.mockResolvedValueOnce([
-      { success: true, orderID: 'pmain-1', errorMsg: '', status: 'live' },
-      { success: true, orderID: 'popp-1',  errorMsg: '', status: 'live' },
-    ]);
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.pair!.profitMainOrderID).toBe('pmain-1');
-    expect(eng.state.pair!.profitOppOrderID).toBe('popp-1');
-    // Second attempt should skip without calling postOrders again.
-    clob.postOrders.mockClear();
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(clob.postOrders).not.toHaveBeenCalled();
-  });
-
-  it('profit: per-order errorMsg treated as rejection; orderID NOT captured', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    // Both legs rejected with empty orderID + errorMsg.
-    clob.postOrders.mockResolvedValueOnce([
-      { success: true, orderID: '', errorMsg: 'not enough balance', status: '' },
-      { success: true, orderID: '', errorMsg: 'not enough balance', status: '' },
-    ]);
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.pair!.profitMainOrderID).toBeUndefined();
-    expect(eng.state.pair!.profitOppOrderID).toBeUndefined();
-  });
-
-  it('profit: mixed accept/reject — only the accepted orderID is captured', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    clob.postOrders.mockResolvedValueOnce([
-      { success: true, orderID: '0xabc', errorMsg: '', status: 'live' },
-      { success: true, orderID: '',      errorMsg: 'not enough balance', status: '' },
-    ]);
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(eng.state.pair!.profitMainOrderID).toBe('0xabc');
-    expect(eng.state.pair!.profitOppOrderID).toBeUndefined();
-  });
-
-  it('profit: idempotency triggers when only one leg has been captured', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    eng.state.pair!.profitMainOrderID = '0xabc';  // already captured from earlier attempt
-    clob.postOrders.mockClear();
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'profit' });
-    expect(clob.postOrders).not.toHaveBeenCalled();
-  });
-});
-
-// ── Regression tests for code-review fixes ───────────────────────────────────
-
-describe('C4 regression: emergency sellCap uses Math.min (permissive floor)', () => {
-  beforeEach(() => { STRAT_CFG.paperMode = false; });
-
-  it('sellCap <= mainSellPrice when bestBid is below mainSellPrice', async () => {
-    const { eng, clob } = setupEngine();
-    // Enter a pair
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    // bestBid = 0.51, mainSellPrice comes from hedgeEmergencyMain (e.g. 20 cents → 0.20)
-    eng.state.upBids = new Map([[0.51, 50]]);
-    clob.createMarketOrder.mockClear();
-    clob.postOrder.mockClear();
-    clob.postOrder.mockResolvedValueOnce({
-      success: true, orderID: 'c4', status: 'matched',
-      makingAmount: '9', takingAmount: '4.59', errorMsg: '',
-    });
-
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
-
-    // The price argument passed to createMarketOrder must be <= mainSellPrice.
-    // (Math.min ensures the cap is at most the nominal sell price.)
-    const createCall = clob.createMarketOrder.mock.calls[0][0] as any;
-    const mainSellPrice = STRAT_CFG.hedgeEmergencyMain / 100;
-    expect(createCall.price).toBeLessThanOrEqual(mainSellPrice);
-  });
-});
-
-describe('C3 regression: emergency FAK 0-fill leaves pair untouched', () => {
-  beforeEach(() => { STRAT_CFG.paperMode = false; });
-
-  it('does not set mainExit and does not post emergencyOpp when FAK returns 0 fill', async () => {
-    const { eng, clob } = setupEngine();
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    eng.state.upBids = new Map([[0.52, 50]]);
-    clob.createMarketOrder.mockClear();
-    clob.postOrder.mockClear();
-    // FAK returns 0 fill
-    clob.postOrder.mockResolvedValueOnce({
-      success: true, orderID: 'c3', status: 'unmatched',
-      makingAmount: '0', takingAmount: '0', errorMsg: '',
-    });
-
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'emergency' });
-
     const p = eng.state.pair!;
-    expect(p).not.toBeNull();
-    expect(p.mainExit).toBeNull();           // pair NOT half-closed
-    // Only 1 postOrder call (the FAK itself); no emergencyOpp post followed
-    expect(clob.postOrder).toHaveBeenCalledTimes(1);
+    p.mainEmergencyOrderID = 'em-1';
+    p.emergencyOppOrderID = 'eo-1';
+    p.profitOppOrderID = 'po-1';
+    const oppBuyID = p.oppOrderID;
+
+    await (eng.realExecutor as any).cancelRestingSells(p);
+
+    const cancelledIDs = cancelOrders.mock.calls.flatMap((c: any[]) => c[0]);
+    expect(cancelledIDs).toEqual(expect.arrayContaining(['em-1', 'eo-1', 'po-1']));
+    expect(cancelledIDs).not.toContain(oppBuyID);   // opp BUY left resting
+    expect(p.mainEmergencyOrderID).toBeUndefined();
+    expect(p.emergencyOppOrderID).toBeUndefined();
+    expect(p.profitOppOrderID).toBeUndefined();
   });
 });
 

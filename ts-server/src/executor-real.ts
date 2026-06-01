@@ -4,6 +4,7 @@ import type { IExecutor } from './executor.js';
 import { OrderPipeline } from './order-pipeline.js';
 import { OrderType } from '@polymarket/clob-client-v2';
 import { STRAT_CFG } from './config.js';
+import { computeRealClosePnl } from './real-pnl.js';
 
 /**
  * Routes Actions to real SDK calls. Owns one OrderPipeline per pair lifetime
@@ -49,226 +50,72 @@ export class RealExecutor implements IExecutor {
     const s = this.engine.state;
     const p = s.pair;
     if (p === null) return;
+    // Real pairs only ever receive 'resolution' now (rotation-driven). Reactive
+    // profit/emergency exits are resting limit orders observed by the tracker.
+    if (a.reason !== 'resolution') return;
 
-    if (a.reason === 'resolution') {
-      const ref = s.chainlinkPrice > 0 ? s.chainlinkPrice : s.btcPrice;
-      const upWon = ref > s.targetPrice;
-      const mainWon = (p.mainSide === 'up') === upWon;
-      const oppHeld = p.oppEntryPrice !== null;
-      const halfClosed = p.mainExit !== null;
-      const mainPayout = (!halfClosed && mainWon) ? p.sizeShares : 0;
-      const oppWon = oppHeld && !mainWon;
-      const oppPayout = oppWon ? p.sizeShares : 0;
-      const settlementProceeds = mainPayout + oppPayout;
-      // Real-mode PnL recomputed against the actual main fill; no taker fee
-      // model here (real fees come out of SDK balance directly).
-      const totalCost = p.mainEntryPrice * p.sizeShares + (oppHeld
-        ? (p.oppEntryPrice as number) * p.sizeShares : 0);
-      const totalProceeds = (halfClosed ? (p.mainExit as NonNullable<typeof p.mainExit>).proceeds : 0) + settlementProceeds;
-      const pnl = totalProceeds - totalCost;
-      s.realRealizedPnl += pnl;
-      s.lastProfitExitTs = pnl > 0 ? Date.now() / 1000 : s.lastProfitExitTs;
-      this.engine.recordPnlPoint();
-      this.engine.log('strategy',
-        `Real resolution: main ${mainWon ? 'WON' : 'LOST'} ref ${ref.toFixed(2)} vs ` +
-        `target ${s.targetPrice.toFixed(2)} pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
-        `cum $${s.realRealizedPnl.toFixed(2)}`);
-      if (!halfClosed) {
-        this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
-      }
-      if (oppHeld) {
-        const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-        this.engine.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
-      }
-      s.pair = null;
-      if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
-      this.engine.broadcastStrategyState();
-      return;
+    // Best-effort: clear any resting sells before the market resolves so they
+    // do not orphan onto the resolved market.
+    await this.cancelRestingSells(p);
+
+    const ref = s.chainlinkPrice > 0 ? s.chainlinkPrice : s.btcPrice;
+    const upWon = ref > s.targetPrice;
+    const mainWon = (p.mainSide === 'up') === upWon;
+    const oppHeld = p.oppEntryPrice !== null;
+    const oppWon = oppHeld && !mainWon;
+
+    // A leg settles only if it is STILL held at resolution. Main is sold iff a
+    // resting emergency-main fill set mainExit; opp is sold iff oppSold is set.
+    const mainStillHeld = p.mainExit === null;
+    const oppStillHeld = oppHeld && !p.oppSold;
+    const mainSettlement = (mainStillHeld && mainWon) ? p.sizeShares : 0;
+    const oppSettlement = (oppStillHeld && oppWon) ? p.sizeShares : 0;
+
+    const pnl = computeRealClosePnl(p, { mainSettlement, oppSettlement });
+    s.realRealizedPnl += pnl;
+    s.lastProfitExitTs = pnl > 0 ? Date.now() / 1000 : s.lastProfitExitTs;
+    this.engine.recordPnlPoint();
+    this.engine.log('strategy',
+      `Real resolution: main ${mainWon ? 'WON' : 'LOST'} ref ${ref.toFixed(2)} vs ` +
+      `target ${s.targetPrice.toFixed(2)} pnl ${(pnl >= 0 ? '+' : '')}$${pnl.toFixed(2)} ` +
+      `cum $${s.realRealizedPnl.toFixed(2)}`);
+    if (mainStillHeld) {
+      this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');
     }
-
-    if (a.reason === 'profit') {
-      // Idempotent: if we already have a live profit order, don't repost.
-      // The CLOB has the shares locked in the existing orders; subsequent
-      // posts would be rejected with "not enough balance" and spam the API.
-      const alreadyPosted =
-        (p.profitMainOrderID && p.profitMainOrderID.length > 0) ||
-        (p.profitOppOrderID && p.profitOppOrderID.length > 0);
-      if (alreadyPosted) {
-        if (!p.profitExitLoggedSkip) {
-          this.engine.log('strategy',
-            `Real profit exit: already posted (main=${p.profitMainOrderID?.slice(-8) ?? '-'} ` +
-            `opp=${p.profitOppOrderID?.slice(-8) ?? '-'}); waiting for tracker`);
-          p.profitExitLoggedSkip = true;
-        }
-        return;
-      }
-      if (this.pipeline === null) {
-        this.engine.log('strategy', 'Real profit exit: pipeline empty — pair was not real-entered', 'warn');
-        return;
-      }
-      const profitOpp = this.pipeline.getSigned('profitOpp');
-      const oppHeld = p.oppEntryPrice !== null;
-      
-      this.engine.inFlight.set('pair', a);
-      try {
-        const batch = [{ order: profitOpp, orderType: OrderType.GTC }];
-        try {
-          const resp = await this.engine.clob!.postOrders(batch as any);
-          this.engine.log('strategy',
-            `Real profit exit posted: ${oppHeld ? 'main+opp' : 'main only'} ` +
-            `(resp ${JSON.stringify(resp).slice(0, 300)})`);
-          // Capture orderIDs so real-fill-tracker can observe these limits.
-          this.captureProfitOrderIDs(p, resp, oppHeld);
-          // pair state stays until real-fill-tracker observes the fills.
-        } catch (e) {
-          this.engine.log('strategy',
-            `Real profit exit FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
-            `Position still held; checkExits will retry on next book flush.`, 'error');
-          // Don't clear pipeline — the next attempt reuses the same pre-signed orders.
-        }
-      } finally {
-        this.engine.inFlight.delete('pair');
-      }
-      return;
+    if (oppStillHeld) {
+      const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
+      this.engine.broadcastTrade(oppSide, 'sell', oppWon ? 1 : 0, 'resolution');
     }
-
-    if (a.reason === 'emergency') {
-      this.engine.inFlight.set('pair', a);
-      try {
-        const oppHeld = p.oppEntryPrice !== null;
-        const mainSellCents = oppHeld
-          ? STRAT_CFG.hedgeEmergencyMain
-          : STRAT_CFG.unhedgedEmergencyMain;
-        const mainSellPrice = mainSellCents / 100;
-        const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
-        let bestBid = 0;
-        for (const k of mainBids.keys()) if (k > bestBid) bestBid = k;
-        // FAK SELL: price is the MINIMUM acceptable price (lower = more permissive).
-        // We want fills from mainSellPrice down to bestBid - 0.02, so use Math.min (C4 fix).
-        const sellCap = Math.min(mainSellPrice, bestBid > 0 ? bestBid - 0.02 : mainSellPrice);
-        const mainToken = p.mainSide === 'up' ? s.market!.upToken : s.market!.downToken;
-
-        const preEmergencyMain = oppHeld && this.pipeline
-          ? this.pipeline.getSigned('emergencyMain')
-          : null;
-        let mainResp: any;
-        try {
-          if (preEmergencyMain) {
-            mainResp = await this.engine.clob!.postOrder(preEmergencyMain, OrderType.FAK);
-          } else {
-            const freshMain = await this.engine.clob!.createMarketOrder({
-              tokenID: mainToken, price: sellCap, amount: p.sizeShares, side: 'SELL' as any,
-              orderType: OrderType.FAK,
-            } as any);
-            mainResp = await this.engine.clob!.postOrder(freshMain, OrderType.FAK);
-          }
-        } catch (e) {
-          this.engine.log('strategy',
-            `Real emergency main FAK FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
-            `Pair untouched; will retry on next signal.`, 'error');
-          return;
-        }
-
-        const filledShares = Number(mainResp.makingAmount ?? 0);
-        const proceeds = Number(mainResp.takingAmount ?? 0);
-
-        // C3: If FAK returned 0 fill, do NOT corrupt pair state. Leave it
-        // untouched so the next emergency signal can retry.
-        if (filledShares <= 0) {
-          this.engine.log('strategy',
-            `Real emergency main ${p.mainSide.toUpperCase()} FAK returned 0 fill ` +
-            `(cap ${sellCap.toFixed(4)}); pair untouched, will retry on next signal`,
-            'warn');
-          return;
-        }
-
-        const actualSellPrice = proceeds / filledShares;
-        p.mainExit = {
-          sellPrice: actualSellPrice,
-          proceeds,
-          oppSellLimit: STRAT_CFG.hedgeEmergencyOpp / 100,
-          ts: Date.now() / 1000,
-        };
-        p.mainEmergencyOrderID = String(mainResp.orderID ?? '');
-        this.engine.log('strategy',
-          `Real emergency main ${p.mainSide.toUpperCase()} sold ${filledShares.toFixed(2)}sh ` +
-          `@ ${actualSellPrice.toFixed(4)} proceeds $${proceeds.toFixed(2)} ` +
-          `orderID ${p.mainEmergencyOrderID.slice(-8)}`);
-        this.engine.broadcastTrade(p.mainSide, 'sell', actualSellPrice, 'emergency');
-
-        if (oppHeld && this.pipeline) {
-          const emergencyOpp = this.pipeline.getSigned('emergencyOpp');
-          if (emergencyOpp) {
-            try {
-              const oppResp = await this.engine.clob!.postOrder(emergencyOpp, OrderType.GTC);
-              p.emergencyOppOrderID = String(oppResp.orderID ?? '');
-            } catch (e) {
-              this.engine.log('strategy',
-                `Real emergency opp post FAILED: ${e instanceof Error ? e.message : String(e)}. ` +
-                `Main already sold; opp leg unhedged.`, 'error');
-            }
-          }
-        } else if (!oppHeld) {
-          // No opp held — pair closes outright, realize PnL.
-          const cost = p.mainEntryPrice * p.sizeShares;
-          const pnl = proceeds - cost;
-          s.realRealizedPnl += pnl;
-          this.engine.recordPnlPoint();
-          s.pair = null;
-          if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
-        }
-        this.engine.broadcastStrategyState();
-      } finally {
-        this.engine.inFlight.delete('pair');
-      }
-      return;
-    }
+    s.pair = null;
+    if (this.pipeline) { this.pipeline.clear(); this.pipeline = null; }
+    this.engine.broadcastStrategyState();
   }
 
   onOrderBookFlush(): void {
     // Real-mode fills are observed by the worker, not on book updates.
   }
 
-  private captureProfitOrderIDs(
-    p: NonNullable<EngineState['pair']>,
-    resp: any,
-    oppHeldAtPost: boolean,
-  ): void {
+  /**
+   * Cancel the resting profit/emergency SELL limits and clear their ids so the
+   * fill-tracker does not later mistake the cancellation for a fill. Leaves the
+   * opp BUY resting. Best-effort; failures are logged, not thrown.
+   */
+  async cancelRestingSells(p: NonNullable<EngineState['pair']>): Promise<void> {
+    if (this.engine.clob === null) return;
+    const ids = [p.mainEmergencyOrderID, p.emergencyOppOrderID, p.profitOppOrderID]
+      .filter((x): x is string => typeof x === 'string' && x.length > 0);
+    if (ids.length === 0) return;
     try {
-      const items: any[] = Array.isArray(resp)
-        ? resp
-        : Array.isArray(resp?.orderIDs)
-          ? resp.orderIDs.map((id: string) => ({ orderID: id, errorMsg: '' }))
-          : Array.isArray(resp?.orders)
-            ? resp.orders
-            : [];
-      if (items.length === 0) {
-        this.engine.log('strategy',
-          `Real profit exit: orderID extraction got empty/unknown response shape ` +
-          `${JSON.stringify(resp).slice(0, 200)}`, 'warn');
-        return;
-      }
-
-      const capture = (key: 'profitMainOrderID' | 'profitOppOrderID', item: any) => {
-        const oid = String(item?.orderID ?? '').trim();
-        const err = String(item?.errorMsg ?? '').trim();
-        if (err !== '') {
-          this.engine.log('strategy',
-            `Real profit exit: ${key} REJECTED: ${err}`, 'warn');
-          return;
-        }
-        if (oid === '') return;        // no orderID and no error — skip
-        if (p[key] && p[key]!.length > 0) return;  // already captured; don't overwrite
-        p[key] = oid;
-      };
-
-      capture('profitMainOrderID', items[0]);
-      if (oppHeldAtPost && items[1]) capture('profitOppOrderID', items[1]);
+      await this.engine.clob.cancelOrders(ids);
+      this.engine.log('strategy',
+        `Real: cancelled ${ids.length} resting sell order(s) [${ids.map(i => i.slice(-8)).join(',')}]`);
     } catch (e) {
       this.engine.log('strategy',
-        `Real profit exit orderID extraction threw: ${e instanceof Error ? e.message : String(e)}`,
-        'warn');
+        `Real: cancelRestingSells FAILED: ${e instanceof Error ? e.message : String(e)}`, 'warn');
     }
+    p.mainEmergencyOrderID = undefined;
+    p.emergencyOppOrderID = undefined;
+    p.profitOppOrderID = undefined;
   }
 
   private async buyPair(
