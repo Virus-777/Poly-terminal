@@ -64,10 +64,11 @@ export class RealExecutor implements IExecutor {
     const oppHeld = p.oppEntryPrice !== null;
     const oppWon = oppHeld && !mainWon;
 
-    // A leg settles only if it is STILL held at resolution. Main is sold iff a
-    // resting emergency-main fill set mainExit; opp is sold iff oppSold is set.
+    // A leg settles only if it is STILL held at resolution. Main is sold iff
+    // the unhedged stop-loss fired (mainExit set) — which also closes the pair,
+    // so at resolution main is always held; opp is held iff it was bought.
     const mainStillHeld = p.mainExit === null;
-    const oppStillHeld = oppHeld && !p.oppSold;
+    const oppStillHeld = oppHeld;
     const mainSettlement = (mainStillHeld && mainWon) ? p.sizeShares : 0;
     const oppSettlement = (oppStillHeld && oppWon) ? p.sizeShares : 0;
 
@@ -247,10 +248,9 @@ export class RealExecutor implements IExecutor {
       this.engine.broadcastTrade(a.mainSide, 'buy', mainEntryPrice, 'main');
       this.engine.broadcastStrategyState();
 
-      // Only the opp BUY rests at entry. The emergency-main stop-loss is
-      // reactive (engine.checkExits → SellPair 'emergency'). The opp-leg
-      // exits (emergency-opp take-profit + profit-opp stop) are wired once the
-      // opp BUY fills (onOppFilled / reactive checkExits).
+      // Only the opp BUY rests at entry. The unhedged main stop-loss is reactive
+      // (engine.checkExits → SellPair 'emergency'). Once the opp BUY fills the
+      // pair is hedged and held to resolution.
       try {
         const mainEntryCents = mainEntryPrice * 100;
         const oppLimitCents = Math.max(1, Math.min(99, 99 - mainEntryCents - STRAT_CFG.hedgeOffset));

@@ -291,9 +291,6 @@ export class BotEngine {
         mode: s.pair.mode,
         main_order_id: s.pair.mainOrderID,
         opp_order_id: s.pair.oppOrderID,
-        profit_main_order_id: s.pair.profitMainOrderID,
-        profit_opp_order_id: s.pair.profitOppOrderID,
-        emergency_opp_order_id: s.pair.emergencyOppOrderID,
         opp_posted_limit: s.pair.oppPostedLimit,
       },
     };
@@ -564,9 +561,6 @@ export class BotEngine {
         mode: p.mode,
         main_order_id: p.mainOrderID,
         opp_order_id: p.oppOrderID,
-        profit_main_order_id: p.profitMainOrderID,
-        profit_opp_order_id: p.profitOppOrderID,
-        emergency_opp_order_id: p.emergencyOppOrderID,
         opp_posted_limit: p.oppPostedLimit,
       },
     };

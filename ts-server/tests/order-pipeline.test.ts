@@ -40,8 +40,8 @@ describe('OrderPipeline', () => {
   it('signLimit with same intent overwrites previous cached order', async () => {
     const clob = mockClob();
     const p = new OrderPipeline(clob as any);
-    await p.signLimit('emergencyOpp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 5 });
-    await p.signLimit('emergencyOpp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 10 });
+    await p.signLimit('opp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 5 });
+    await p.signLimit('opp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 10 });
     expect(clob.createOrder).toHaveBeenCalledTimes(2);
     // Two calls; cache holds the latter.
   });
@@ -49,9 +49,9 @@ describe('OrderPipeline', () => {
   it('clear() empties the cache', async () => {
     const clob = mockClob();
     const p = new OrderPipeline(clob as any);
-    await p.signLimit('profitMain', { side: 'SELL', tokenID: '0xup', price: 0.70, size: 9 });
+    await p.signLimit('opp', { side: 'SELL', tokenID: '0xup', price: 0.70, size: 9 });
     p.clear();
-    expect(p.getSigned('profitMain')).toBeNull();
+    expect(p.getSigned('opp')).toBeNull();
   });
 
   it('signMainFak and signLimit can run concurrently', async () => {
@@ -61,7 +61,7 @@ describe('OrderPipeline', () => {
     // Both calls fire without awaiting between them.
     const [main, opp] = await Promise.all([
       p.signMainFak({ side: 'BUY', tokenID: '0xup', amount: 5, price: 0.55 }),
-      p.signLimit('emergencyOpp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 9 }),
+      p.signLimit('opp', { side: 'SELL', tokenID: '0xdown', price: 0.57, size: 9 }),
     ]);
     expect(main).toBeDefined();
     expect(opp).toBeDefined();

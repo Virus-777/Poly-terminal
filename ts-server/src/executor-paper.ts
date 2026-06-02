@@ -91,16 +91,16 @@ export class PaperExecutor implements IExecutor {
     this.engine.broadcastStrategyState();
   }
 
-  /** Sell the MAIN leg at sellPrice (net of fee). Closes if opp not held / already sold. */
+  /** Sell the MAIN leg at sellPrice (net of fee). Only the unhedged stop-loss
+   * calls this, so the opp leg is never held — the pair closes outright. */
   private sellMainLeg(p: NonNullable<typeof this.engine.state.pair>, sellPrice: number, label: string): void {
     const proceeds = this.netProceeds(p.sizeShares, sellPrice);
     this.engine.state.paperBalance += proceeds;
     p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
-    p.mainExit = { sellPrice, proceeds, oppSellLimit: STRAT_CFG.hedgeEmergencyOpp / 100, ts: Date.now() / 1000 };
+    p.mainExit = { sellPrice, proceeds, oppSellLimit: 0, ts: Date.now() / 1000 };
     this.engine.broadcastTrade(p.mainSide, 'sell', sellPrice, label);
     this.engine.log('strategy', `Paper main ${p.mainSide.toUpperCase()} sold @ ${sellPrice.toFixed(4)} [${label}]`);
-    const oppHeld = p.oppEntryPrice !== null;
-    if (!oppHeld || p.oppSold) this.realizePaperClose(p, 0, 0);
+    if (p.oppEntryPrice === null) this.realizePaperClose(p, 0, 0);
     else this.engine.broadcastStrategyState();
   }
 
@@ -221,7 +221,7 @@ export class PaperExecutor implements IExecutor {
       const oppHeld = p.oppEntryPrice !== null;
       const oppWon = oppHeld && !mainWon;
       const mainStillHeld = p.mainExit === null;
-      const oppStillHeld = oppHeld && !p.oppSold;
+      const oppStillHeld = oppHeld;
       const mainSettlement = (mainStillHeld && mainWon) ? p.sizeShares : 0;
       const oppSettlement = (oppStillHeld && oppWon) ? p.sizeShares : 0;
       if (mainStillHeld) this.engine.broadcastTrade(p.mainSide, 'sell', mainWon ? 1 : 0, 'resolution');

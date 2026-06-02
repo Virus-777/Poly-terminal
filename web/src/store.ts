@@ -86,9 +86,6 @@ export interface Strategy {
     mode: 'paper' | 'real';
     mainOrderID?: string;
     oppOrderID?: string;
-    profitMainOrderID?: string;
-    profitOppOrderID?: string;
-    emergencyOppOrderID?: string;
     oppPostedLimit?: number;
   } | null;
 }
@@ -285,9 +282,6 @@ function strategyFromWire(s: import('./types').WireStrategy | undefined): Strate
       mode:                  s.pair.mode,
       mainOrderID:           s.pair.main_order_id,
       oppOrderID:            s.pair.opp_order_id,
-      profitMainOrderID:     s.pair.profit_main_order_id,
-      profitOppOrderID:      s.pair.profit_opp_order_id,
-      emergencyOppOrderID:   s.pair.emergency_opp_order_id,
       oppPostedLimit:        s.pair.opp_posted_limit,
     },
   };

@@ -57,33 +57,12 @@ export type Pair = {
   // All undefined in paper mode.
   mainOrderID?: string;
   oppOrderID?: string;
-  profitMainOrderID?: string;
-  profitOppOrderID?: string;
-  emergencyOppOrderID?: string;
-  mainEmergencyOrderID?: string;
   // The limit price posted for the opp BUY order. Set once at BuyPair time so
   // the fill-tracker can use it as a proxy fill price instead of the 0 sentinel.
   oppPostedLimit?: number;
-  // Set to true after the first "already posted" skip-log fires, to prevent
-  // repeated spam when checkExits keeps firing while waiting for the tracker.
-  profitExitLoggedSkip?: boolean;
-  // ── Resting-limit hedge model (real mode) ──────────────────────────────────
-  // Known limit prices for the resting SELL orders, so the fill-tracker can
-  // attribute proceeds at the price we posted when it observes a fill.
-  mainEmergencyLimit?: number;   // price of the resting emergency-main SELL
-  emergencyOppLimit?: number;    // price of the resting emergency-opp SELL
-  profitOppLimit?: number;       // price of the resting profit-opp SELL
-  // True once an opp-sell leg (emergency opp or profit opp) has filled, so the
-  // resolution path stops crediting a settlement payout for an opp leg we no
-  // longer hold.
-  oppSold?: boolean;
-  // Running sum of proceeds from resting SELLs that have filled this pair's
-  // lifetime. Used to finalize realized PnL on full close. Always real mode.
+  // Running sum of proceeds from any early exit (the unhedged main stop-loss),
+  // used to finalize realized PnL on close. 0 for a pair that rides to resolution.
   restingProceeds?: number;
-  // Idempotency: set once onOppFilled has upgraded the pair to hedged.
-  hedgedUpgraded?: boolean;
-  // Idempotency: set once the hold-final resting-sell cancellation has run.
-  holdFinalCancelled?: boolean;
 };
 
 
