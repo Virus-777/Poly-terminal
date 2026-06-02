@@ -105,26 +105,6 @@ describe('RealExecutor.applyAction(SellPair)', () => {
   });
 });
 
-describe('RealExecutor.cancelRestingSells', () => {
-  beforeEach(() => { STRAT_CFG.paperMode = false; });
-
-  it('cancels the resting emergency-opp take-profit and clears its id, leaves opp BUY', async () => {
-    const { eng, clob } = setupEngine();
-    const cancelOrders = vi.fn(async (_ids: string[]) => ({ success: true }));
-    (clob as any).cancelOrders = cancelOrders;
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    const p = eng.state.pair!;
-    p.emergencyOppOrderID = 'eo-1';
-    const oppBuyID = p.oppOrderID;
-
-    await (eng.realExecutor as any).cancelRestingSells(p);
-
-    const cancelledIDs = cancelOrders.mock.calls.flatMap((c: any[]) => c[0]);
-    expect(cancelledIDs).toEqual(['eo-1']);
-    expect(cancelledIDs).not.toContain(oppBuyID);   // opp BUY left resting
-    expect(p.emergencyOppOrderID).toBeUndefined();
-  });
-});
 
 describe('C5 regression: warmup gate blocks real BuyPair immediately after start', () => {
   beforeEach(() => { STRAT_CFG.paperMode = false; });
@@ -145,44 +125,6 @@ describe('C5 regression: warmup gate blocks real BuyPair immediately after start
   });
 });
 
-describe('RealExecutor.onOppFilled (hedge upgrade)', () => {
-  beforeEach(() => { STRAT_CFG.paperMode = false; });
-
-  it('posts the emergency-opp take-profit (no cancel, no main/profit-opp posts)', async () => {
-    const { eng, clob } = setupEngine();
-    (clob as any).cancelOrders = vi.fn(async (_ids: string[]) => ({ success: true }));
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    const p = eng.state.pair!;
-    p.oppEntryPrice = 0.30;   // tracker would set this just before calling onOppFilled
-
-    clob.postOrder.mockClear();
-    await (eng.realExecutor as any).onOppFilled(p);
-
-    // Nothing to cancel (emergency-main is reactive now).
-    expect((clob as any).cancelOrders).not.toHaveBeenCalled();
-    // Exactly one post: the emergency-opp take-profit.
-    expect(clob.postOrder).toHaveBeenCalledTimes(1);
-    expect(p.hedgedUpgraded).toBe(true);
-    expect(p.emergencyOppLimit).toBeCloseTo(STRAT_CFG.hedgeEmergencyOpp / 100, 6);
-    expect(p.emergencyOppOrderID).toBeDefined();
-    expect(p.mainEmergencyOrderID).toBeUndefined();   // main stop is reactive
-    expect(p.profitOppOrderID).toBeUndefined();        // opp stop is reactive
-  });
-
-  it('is idempotent — second call posts nothing', async () => {
-    const { eng, clob } = setupEngine();
-    (clob as any).cancelOrders = vi.fn(async () => ({ success: true }));
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    const p = eng.state.pair!;
-    p.oppEntryPrice = 0.30;
-    await (eng.realExecutor as any).onOppFilled(p);
-    clob.postOrder.mockClear();
-    (clob as any).cancelOrders.mockClear();
-    await (eng.realExecutor as any).onOppFilled(p);
-    expect(clob.postOrder).not.toHaveBeenCalled();
-    expect((clob as any).cancelOrders).not.toHaveBeenCalled();
-  });
-});
 
 describe('RealExecutor reactive stop-losses', () => {
   beforeEach(() => { STRAT_CFG.paperMode = false; });
@@ -199,21 +141,7 @@ describe('RealExecutor reactive stop-losses', () => {
     expect(eng.state.pair).toBeNull();                   // unhedged → closed
   });
 
-  it('oppStop: FAK-sells opp when hedged, sets oppSold, cancels resting emergency-opp', async () => {
-    const { eng, clob } = setupEngine();
-    const cancelOrders = vi.fn(async () => ({ success: true }));
-    (clob as any).cancelOrders = cancelOrders;
-    await eng.realExecutor.applyAction({ kind: 'BuyPair', mainSide: 'up', trigger: 'strat_a' });
-    eng.state.pair!.oppEntryPrice = 0.30;
-    eng.state.pair!.emergencyOppOrderID = 'eo-1';
-    eng.state.downBids = new Map([[0.05, 50]]);
-    clob.createMarketOrder.mockClear(); clob.postOrder.mockClear();
-    clob.postOrder.mockResolvedValueOnce({ success: true, orderID: 'os', status: 'matched', makingAmount: '9', takingAmount: '0.45', errorMsg: '' });
-    await eng.realExecutor.applyAction({ kind: 'SellPair', reason: 'oppStop' });
-    expect(clob.createMarketOrder).toHaveBeenCalled();
-    expect(eng.state.pair!.oppSold).toBe(true);
-    expect(cancelOrders).toHaveBeenCalledWith(['eo-1']);   // resting take-profit cancelled
-  });
+
 });
 
 describe('RealExecutor.cancelOppBuy', () => {

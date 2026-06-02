@@ -3,17 +3,16 @@ import type { StratCfg } from './config.js';
 export type { StratCfg };
 
 // ── Action types (discriminated union) ───────────────────────────────────────
-// Each entry signal creates a hedged pair (main leg + opposite leg). Exits are
-// reactive stop-losses or settlement:
-//   `emergency`  — main stop-loss: main bid dropped to threshold (+ thesis reversed).
-//   `oppStop`    — opp stop-loss: opp bid dropped to the floor (salvage a losing hedge).
-//   `resolution` — settlement, dispatched from engine.onMarketRotation at window close.
-// (The emergency-opp take-profit is a resting limit, not a SellPair. There is no
-// main take-profit — the main leg rides to resolution unless stopped out.)
-// emergency/oppStop are dispatched from engine.checkExits on book-bid thresholds.
+// Each entry buys a main leg + a resting opp BUY (the hedge). Exits:
+//   `emergency`  — main stop-loss, fires ONLY while UNHEDGED (opp BUY unfilled):
+//                  main bid dropped to unhedgedEmergencyMain (+ thesis reversed).
+//                  Dispatched from engine.checkExits.
+//   `resolution` — settlement at window close (engine.onMarketRotation).
+// Once both legs are held (hedged), the bot sells nothing until resolution —
+// the hedge is locked in. There is no take-profit and no opp-leg stop.
 export type Action =
   | { kind: 'BuyPair';  mainSide: 'up' | 'down'; trigger: 'strat_a' | 'strat_b' }
-  | { kind: 'SellPair'; reason: 'emergency' | 'oppStop' | 'resolution' };
+  | { kind: 'SellPair'; reason: 'emergency' | 'resolution' };
 
 // State surface the pure strategy reads. EngineState extends/satisfies this.
 export type EngineStateForStrategy = {

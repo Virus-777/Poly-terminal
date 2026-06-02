@@ -99,9 +99,6 @@ export type StratCfg = {
   // 30¢ that only fires on a catastrophic drop, while normal volatility holds
   // through to either profit exit or resolution. In cents.
   unhedgedEmergencyMain: number;
-  // Reactive opp-leg stop-loss floor (cents). Sell the opp leg when its bid
-  // drops to/below this — salvage a losing hedge before resolution pays 0.
-  oppStopFloor: number;
   // After every profit exit, suppress new entries (BuyPair) for this many
   // seconds. Prevents whipsaw re-entry into a market that just paid us out.
   profitCooldownSeconds: number;
@@ -130,7 +127,6 @@ export const STRAT_CFG: StratCfg = {
   emergencyReversalBuffer: num('STRAT_EMERGENCY_REVERSAL_BUFFER', 0),
   holdFinalSeconds:        num('STRAT_HOLD_FINAL_SECONDS', 30),
   unhedgedEmergencyMain:   num('STRAT_UNHEDGED_EMERGENCY_MAIN', 30),
-  oppStopFloor:            num('STRAT_OPP_STOP_FLOOR', 5),
   profitCooldownSeconds:   num('STRAT_PROFIT_COOLDOWN_S', 10),
 };
 
@@ -167,8 +163,7 @@ export const STRAT_META: Record<keyof StratCfg, StratFieldMeta> = {
   hedgeEmergencyOpp:       { label: 'Emergency opp sell',      section: 'Emergency',    unit: '¢', kind: 'number', description: 'Post-emergency opp pending-sell limit (when opp was already held).' },
   emergencyReversalBuffer: { label: 'Reversal buffer',         section: 'Emergency',    unit: '$', kind: 'number', description: 'Emergency fires only when BTC crossed target the wrong way by ≥ this many dollars. 0 = any crossing.' },
   holdFinalSeconds:        { label: 'Hold-to-resolution',      section: 'Risk',         unit: 's', kind: 'number', description: 'Inside the last N seconds of a window, suppress all sells. Let resolution decide.' },
-  unhedgedEmergencyMain:   { label: 'Unhedged emergency',      section: 'Risk',         unit: '¢', kind: 'number', description: 'Emergency main-sell threshold when opp leg was never bought. Wider safety net (catastrophic-drop floor) vs the hedged 52¢.' },
-  oppStopFloor:            { label: 'Opp stop floor',          section: 'Risk',         unit: '¢', kind: 'number', description: 'Reactive opp-leg stop-loss: sell the opp leg when its bid drops to/below this many cents (salvage a losing hedge before resolution pays 0).' },
+  unhedgedEmergencyMain:   { label: 'Unhedged emergency',      section: 'Risk',         unit: '¢', kind: 'number', description: 'Emergency main-sell threshold when opp leg was never bought (unhedged stop-loss). Once hedged, the bot holds to resolution.' },
   profitCooldownSeconds:   { label: 'Profit cooldown',         section: 'Risk',         unit: 's', kind: 'number', description: 'After every profit exit, block new BuyPair entries for this many seconds (prevents whipsaw re-entry).' },
 };
 

@@ -81,10 +81,8 @@ describe('workerRealFillTracker', () => {
     expect(e.state.pair?.oppEntryPrice).not.toBeNull();
   });
 
-  it('invokes realExecutor.onOppFilled when the opp BUY fills', async () => {
+  it('sets pair.oppEntryPrice (pair becomes hedged) when opp BUY orderID disappears + opp shares present', async () => {
     const e = eng();
-    const onOppFilled = vi.fn(async () => {});
-    e.realExecutor = { onOppFilled } as any;
     e.state.pair = {
       mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: null,
       sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
@@ -103,58 +101,7 @@ describe('workerRealFillTracker', () => {
     await new Promise((r) => setTimeout(r, 1200));
     ctrl.abort();
     await pr;
-    expect(onOppFilled).toHaveBeenCalled();
-  });
-
-  it('credits restingProceeds + finalizes PnL when emergency-opp take-profit fills (full close)', async () => {
-    const e = eng();
-    e.realExecutor = { onOppFilled: async () => {} } as any;
-    // Main already stopped out (mainExit set, proceeds banked in restingProceeds);
-    // opp leg held with a resting emergency-opp take-profit @0.57.
-    e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: 0.30,
-      sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
-      mainExit: { sellPrice: 0.30, proceeds: 0.30 * 9, oppSellLimit: 0.57, ts: 0 },
-      mode: 'real', emergencyOppOrderID: 'eo-1', emergencyOppLimit: 0.57,
-      restingProceeds: 0.30 * 9,
-    };
-    let first = true;
-    const getOpenOrders = vi.fn(async () =>
-      first ? (first = false, { data: [{ id: 'eo-1', asset_id: '0xdown', price: '0.57', size_matched: '0' }] }) : { data: [] });
-    e.clob = { getOpenOrders } as any;
-    const before = e.state.realRealizedPnl;
-    const ctrl = new AbortController();
-    const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions: async () => [] });   // both legs gone
-    await new Promise((r) => setTimeout(r, 1200));
-    ctrl.abort();
-    await pr;
-    expect(e.state.pair).toBeNull();
-    // proceeds = 0.30*9 (main stop) + 0.57*9 (opp tp); cost = 0.55*9 + 0.30*9
-    expect(e.state.realRealizedPnl).toBeCloseTo(before + ((0.30 * 9 + 0.57 * 9) - (0.55 * 9 + 0.30 * 9)), 4);
-  });
-
-  it('does NOT double-count PnL when the pair is closed mid-poll (race guard)', async () => {
-    const e = eng();
-    e.realExecutor = { onOppFilled: async () => {} } as any;
-    e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: 0.30,
-      sizeShares: 9, entryTs: Date.now() / 1000, trigger: 'strat_a',
-      mainExit: { sellPrice: 0.30, proceeds: 0.30 * 9, oppSellLimit: 0.57, ts: 0 },
-      mode: 'real', emergencyOppOrderID: 'eo-1', emergencyOppLimit: 0.57, restingProceeds: 0.30 * 9,
-    };
-    let firstOpen = true;
-    const getOpenOrders = vi.fn(async () =>
-      firstOpen ? (firstOpen = false, { data: [{ id: 'eo-1', asset_id: '0xdown', price: '0.57', size_matched: '0' }] }) : { data: [] });
-    e.clob = { getOpenOrders } as any;
-    const before = e.state.realRealizedPnl;
-    // Resolution path nulls the pair DURING the 2nd poll's awaits.
-    let posCalls = 0;
-    const fetchPositions = async () => { posCalls++; if (posCalls >= 2) { e.state.pair = null; } return []; };
-    const ctrl = new AbortController();
-    const pr = workerRealFillTracker(e, ctrl.signal, { fetchPositions });
-    await new Promise((r) => setTimeout(r, 1200));
-    ctrl.abort();
-    await pr;
-    expect(e.state.realRealizedPnl).toBe(before);   // guard prevented a second PnL credit
+    // The tracker sets oppEntryPrice (pair becomes hedged) — no executor method called.
+    expect(e.state.pair?.oppEntryPrice).not.toBeNull();
   });
 });

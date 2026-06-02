@@ -509,51 +509,30 @@ export class BotEngine {
     const tRemaining = s.market.endTs - Date.now() / 1000;
     const p = s.pair;
 
-    // Hold-to-resolution: in the final window stop reacting. Real cancels its
-    // resting emergency-opp take-profit once so the position rides to settlement.
-    if (tRemaining <= STRAT_CFG.holdFinalSeconds) {
-      if (p.mode === 'real' && !p.holdFinalCancelled) {
-        p.holdFinalCancelled = true;
-        void this.realExecutor.cancelRestingSells?.(p);
-      }
-      return;
-    }
+    // Once hedged (both legs held), the hedge is locked in — sell nothing until
+    // resolution.
+    if (p.oppEntryPrice !== null) return;
 
-    const maxKey = (m: Map<number, number>) => {
-      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
-    };
+    // Unhedged: hold-to-resolution gate, then the emergency-main stop-loss. The
+    // exposed main leg is sold if its bid drops to unhedgedEmergencyMain AND BTC
+    // has crossed back through target the wrong way (thesis reversed).
+    if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
 
-    const oppHeld = p.oppEntryPrice !== null;
-
-    // ── emergency-main stop-loss: main bid dropped to threshold + thesis reversed.
-    // Threshold widens to unhedgedEmergencyMain while unhedged; tightens to
-    // hedgeEmergencyMain once the opp hedge is on.
     const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
-    if (mainBids.size > 0) {
-      const bestMainBid = maxKey(mainBids);
-      const mainThreshold = oppHeld
-        ? STRAT_CFG.hedgeEmergencyMain / 100
-        : STRAT_CFG.unhedgedEmergencyMain / 100;
-      const buffer = STRAT_CFG.emergencyReversalBuffer;
-      const target = s.targetPrice;
-      const btc = s.btcPrice;
-      const thesisReversed = target > 0 && (
-        (p.mainSide === 'up' && btc < target - buffer) ||
-        (p.mainSide === 'down' && btc > target + buffer)
-      );
-      if (bestMainBid <= mainThreshold && thesisReversed) {
-        void this.applyAction({ kind: 'SellPair', reason: 'emergency' });
-        return;
-      }
-    }
+    if (mainBids.size === 0) return;
+    let bestMainBid = -Infinity;
+    for (const k of mainBids.keys()) if (k > bestMainBid) bestMainBid = k;
 
-    // ── profit-opp stop-loss: when hedged and the opp leg hasn't been sold, sell
-    // it once its bid drops to the floor (salvage before resolution pays 0).
-    if (oppHeld && !p.oppSold) {
-      const oppBids = p.mainSide === 'up' ? s.downBids : s.upBids;
-      if (oppBids.size > 0 && maxKey(oppBids) <= STRAT_CFG.oppStopFloor / 100) {
-        void this.applyAction({ kind: 'SellPair', reason: 'oppStop' });
-      }
+    const threshold = STRAT_CFG.unhedgedEmergencyMain / 100;
+    const buffer = STRAT_CFG.emergencyReversalBuffer;
+    const target = s.targetPrice;
+    const btc = s.btcPrice;
+    const thesisReversed = target > 0 && (
+      (p.mainSide === 'up' && btc < target - buffer) ||
+      (p.mainSide === 'down' && btc > target + buffer)
+    );
+    if (bestMainBid <= threshold && thesisReversed) {
+      void this.applyAction({ kind: 'SellPair', reason: 'emergency' });
     }
   }
 

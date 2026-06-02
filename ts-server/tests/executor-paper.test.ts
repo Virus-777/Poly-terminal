@@ -250,24 +250,20 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
     expect(eng.state.paperRealizedPnl).toBeCloseTo(expectedPnl, 4);
   });
 
-  it('emergency: hedged main stop sets mainExit, keeps opp open', () => {
-    // Entry: hedged pair; main UP bid at 0.51.
+  it('emergency: hedged pair is a no-op (mainExit stays null, pair unchanged)', () => {
+    // Once hedged, checkExits never dispatches 'emergency'; but even if called
+    // directly, doPaperFill must be a no-op for hedged pairs.
     eng.state.pair = existingPair({
       mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
     });
-    eng.state.paperBalance = 50 - 9.94888;
+    const balBefore = eng.state.paperBalance;
     eng.state.upBids = new Map([[0.51, 100]]);
     eng.paperExecutor.doPaperFill({ kind: 'SellPair', reason: 'emergency' });
 
-    // Pair stays open — opp must still be unwound.
+    // Hedged → no-op: pair still open, mainExit still null, balance untouched.
     expect(eng.state.pair).not.toBeNull();
-    const p = eng.state.pair!;
-    expect(p.mainExit).not.toBeNull();
-    // mainExit.sellPrice = 0.51; oppSellLimit = hedgeEmergencyOpp/100 = 0.52
-    expect(p.mainExit!.sellPrice).toBeCloseTo(0.51, 6);
-    expect(p.mainExit!.oppSellLimit).toBeCloseTo(0.52, 6);
-    expect(p.oppSold).toBeFalsy();
-    // No PnL realized yet — pair is half-closed.
+    expect(eng.state.pair!.mainExit).toBeNull();
+    expect(eng.state.paperBalance).toBe(balBefore);
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
@@ -289,88 +285,6 @@ describe('doPaperFill(SellPair) — emergency exit', () => {
   });
 });
 
-// ── SellPair oppStop exit ─────────────────────────────────────────────────────
-// oppStop: sell the opp leg at the current opp best bid. If main still held,
-// pair stays open. If main already sold (mainExit set), pair closes.
-describe('doPaperFill(SellPair) — oppStop', () => {
-  let eng: BotEngine;
-  beforeEach(() => { eng = new BotEngine(); });
-
-  it('oppStop: hedged pair — opp sold at bid, pair stays open (main still held)', () => {
-    // Pair: mainSide=up, oppEntryPrice=0.46, mainExit=null → main is still held
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-    });
-    const balBefore = 50 - 9.94888;
-    eng.state.paperBalance = balBefore;
-    eng.state.downBids = new Map([[0.05, 100]]);
-    eng.paperExecutor.doPaperFill({ kind: 'SellPair', reason: 'oppStop' });
-
-    // oppSold = true but pair NOT closed (main is still held).
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.pair!.oppSold).toBe(true);
-    expect(eng.state.pair!.mainExit).toBeNull();
-    // No PnL realized yet.
-    expect(eng.state.paperRealizedPnl).toBe(0);
-
-    // proceeds credited to balance:
-    //   netProceeds(10, 0.05) = 10*0.05 - 10*0.07*0.05*0.95 = 0.5 - 0.03325 = 0.46675
-    const expectedProceeds = netProceeds(10, 0.05);
-    expect(eng.state.paperBalance).toBeCloseTo(balBefore + expectedProceeds, 4);
-    expect(eng.state.pair!.restingProceeds).toBeCloseTo(expectedProceeds, 4);
-  });
-
-  it('oppStop: after main already stopped → closes the pair', () => {
-    // Set mainExit as if main was sold at 0.51 earlier.
-    //   mainSellProceeds = netProceeds(10, 0.51) = 10*0.51 - 10*0.07*0.51*0.49
-    //                    = 5.1 - 0.17493 = 4.92507
-    const mainSellProceeds = netProceeds(10, 0.51);
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-      mainExit: { sellPrice: 0.51, proceeds: mainSellProceeds, oppSellLimit: 0.52, ts: 1_000_000_000 },
-      restingProceeds: mainSellProceeds,
-    });
-    eng.state.paperBalance = 50;   // arbitrary post-emergency balance
-    eng.state.downBids = new Map([[0.05, 100]]);
-    eng.paperExecutor.doPaperFill({ kind: 'SellPair', reason: 'oppStop' });
-
-    // Pair must be fully closed.
-    expect(eng.state.pair).toBeNull();
-
-    // pnl = restingProceeds + 0 + 0 - totalCost
-    //   restingProceeds = mainSellProceeds + oppStopProceeds
-    //   totalCost = 5 + fee(10,0.50) + 10*0.46 + fee(10,0.46) = 5 + 0.175 + 4.6 + 0.17388 = 9.94888
-    const oppStopProceeds = netProceeds(10, 0.05);
-    const totalCost = STRAT_CFG.sizeUsd + fee(10, 0.50) + 10 * 0.46 + fee(10, 0.46);
-    const expectedPnl = mainSellProceeds + oppStopProceeds - totalCost;
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(expectedPnl, 4);
-  });
-
-  it('oppStop: no-op when oppEntryPrice is null (opp never bought)', () => {
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: null, sizeShares: 10.0,
-    });
-    eng.state.downBids = new Map([[0.05, 100]]);
-    const balBefore = eng.state.paperBalance;
-    eng.paperExecutor.doPaperFill({ kind: 'SellPair', reason: 'oppStop' });
-    // Unhedged pair — oppStop is a no-op.
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.paperBalance).toBe(balBefore);
-    expect(eng.state.paperRealizedPnl).toBe(0);
-  });
-
-  it('oppStop: no-op when opp already sold', () => {
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-      oppSold: true,
-    });
-    eng.state.downBids = new Map([[0.05, 100]]);
-    const balBefore = eng.state.paperBalance;
-    eng.paperExecutor.doPaperFill({ kind: 'SellPair', reason: 'oppStop' });
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.paperBalance).toBe(balBefore);
-  });
-});
 
 // ── SellPair resolution ───────────────────────────────────────────────────────
 describe('doPaperFill(SellPair) — resolution', () => {
@@ -582,25 +496,6 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperRealizedPnl).toBeCloseTo(expectedPnl, 4);
   });
 
-  it('emergency-main fires for hedged pair when main bid ≤ hedgeEmergencyMain AND thesis reversed', () => {
-    // hedgeEmergencyMain = 52 (set in TEST_STRAT_CFG)
-    setMarket(eng, 1_000_000_000 + 200);
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-    });
-    eng.state.paperBalance = 50 - 9.94888;
-    eng.state.btcPrice    = 73_300;
-    eng.state.targetPrice = 73_400;
-    // Bid at 0.51 (≤ 0.52 threshold)
-    eng.state.upBids = new Map([[0.51, 100]]);
-    trigger();
-    // Pair is half-closed: mainExit set, opp still held.
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.pair!.mainExit).not.toBeNull();
-    expect(eng.state.pair!.mainExit!.sellPrice).toBeCloseTo(0.51, 6);
-    expect(eng.state.pair!.oppSold).toBeFalsy();
-    expect(eng.state.paperRealizedPnl).toBe(0);
-  });
 
   it('emergency-main does NOT fire when thesis still holds', () => {
     // DOWN main, btc < target → down thesis valid (no reversal)
@@ -619,77 +514,6 @@ describe('checkPaperExits via flushOrderBook', () => {
     expect(eng.state.paperRealizedPnl).toBe(0);
   });
 
-  it('oppStop fires when opp bid ≤ oppStopFloor (5¢) — thesis NOT reversed so emergency does not pre-empt', () => {
-    // hedged pair; mainSide=up; opp=down
-    // DOWN main bid at a safe level; UP main bid well above emergency threshold.
-    // opp (down) bid at 0.05 = oppStopFloor.
-    // For UP main, thesis is reversed when btc < target. We set btc > target so
-    // emergency does NOT fire, and oppStop can trigger.
-    setMarket(eng, 1_000_000_000 + 200);
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-    });
-    eng.state.paperBalance = 50 - 9.94888;
-    // thesis still holds for UP main (btc > target → UP is rising → not reversed)
-    eng.state.btcPrice    = 73_500;
-    eng.state.targetPrice = 73_400;
-    eng.state.upBids  = new Map([[0.80, 100]]);  // main bid safely above emergency
-    eng.state.downBids = new Map([[0.05, 100]]); // opp bid at the stop floor
-    trigger();
-    // opp sold; pair stays open (main is held).
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.pair!.oppSold).toBe(true);
-    expect(eng.state.pair!.mainExit).toBeNull();
-    // proceeds credited
-    const expectedOppProceeds = netProceeds(10, 0.05);
-    expect(eng.state.pair!.restingProceeds).toBeCloseTo(expectedOppProceeds, 4);
-  });
-
-  it('emergency-opp take-profit fires when opp bid rises to hedgeEmergencyOpp (52¢)', () => {
-    // hedged pair, opp not yet sold, opp bid ≥ 0.52 (TEST_STRAT_CFG.hedgeEmergencyOpp/100)
-    setMarket(eng, 1_000_000_000 + 200);
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-    });
-    eng.state.paperBalance = 50 - 9.94888;
-    eng.state.btcPrice    = 73_500;  // thesis holds (no emergency on main)
-    eng.state.targetPrice = 73_400;
-    eng.state.upBids  = new Map([[0.50, 100]]);  // main bid below emergency threshold — no main stop
-    eng.state.downBids = new Map([[0.52, 100]]); // opp bid at hedgeEmergencyOpp → fills
-    // No trigger() — the take-profit fires on the book flush, not the latency path.
-    eng.markOrderBookDirty();
-    vi.advanceTimersByTime(100);   // flushOrderBook fires tryFillEmergencyOppTakeProfit
-    // opp sold at 0.52; pair stays open (main is held)
-    expect(eng.state.pair).not.toBeNull();
-    expect(eng.state.pair!.oppSold).toBe(true);
-    expect(eng.state.pair!.mainExit).toBeNull();
-    // proceeds = netProceeds(10, 0.52) = 10*0.52 - 10*0.07*0.52*0.48 = 5.2 - 0.17472 = 5.02528
-    const expectedOppProceeds = netProceeds(10, 0.52);
-    expect(eng.state.pair!.restingProceeds).toBeCloseTo(expectedOppProceeds, 4);
-  });
-
-  it('emergency-opp take-profit: hedged pair fully closes when main also already stopped', () => {
-    // Emergency-opp fills (via flush) after main was already emergency-sold.
-    // Closing sequence: main sold earlier → mainExit set; now opp bid rises to limit.
-    const mainSellProceeds = netProceeds(10, 0.51);
-    setMarket(eng, 1_000_000_000 + 200);
-    eng.state.pair = existingPair({
-      mainSide: 'up', mainEntryPrice: 0.50, oppEntryPrice: 0.46, sizeShares: 10.0,
-      mainExit: { sellPrice: 0.51, proceeds: mainSellProceeds, oppSellLimit: 0.52, ts: 1_000_000_000 },
-      restingProceeds: mainSellProceeds,
-    });
-    eng.state.paperBalance = 50;
-    eng.state.downBids = new Map([[0.52, 100]]);
-    eng.markOrderBookDirty();
-    vi.advanceTimersByTime(100);
-    // Pair fully closed.
-    expect(eng.state.pair).toBeNull();
-    // pnl = restingProceeds(main + opp) - totalCost
-    const oppProceeds = netProceeds(10, 0.52);
-    const totalCost = STRAT_CFG.sizeUsd + fee(10, 0.50) + 10 * 0.46 + fee(10, 0.46);
-    const expectedPnl = mainSellProceeds + oppProceeds - totalCost;
-    expect(eng.state.paperRealizedPnl).toBeCloseTo(expectedPnl, 4);
-  });
 
   it('direction gate: emergency does NOT fire when target unknown (target = 0)', () => {
     setMarket(eng, 1_000_000_000 + 200);

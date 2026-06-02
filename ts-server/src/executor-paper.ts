@@ -47,8 +47,9 @@ export class PaperExecutor implements IExecutor {
   }
 
   onOrderBookFlush(): void {
+    // The opp BUY is the only resting order paper simulates. Once it fills the
+    // pair is hedged and held to resolution — no further sells.
     this.tryFillPendingOpp();
-    this.tryFillEmergencyOppTakeProfit();
   }
 
   /**
@@ -101,36 +102,6 @@ export class PaperExecutor implements IExecutor {
     const oppHeld = p.oppEntryPrice !== null;
     if (!oppHeld || p.oppSold) this.realizePaperClose(p, 0, 0);
     else this.engine.broadcastStrategyState();
-  }
-
-  /** Sell the OPP leg at sellPrice (net of fee). Closes if main already sold. */
-  private sellOppLeg(p: NonNullable<typeof this.engine.state.pair>, sellPrice: number, label: string): void {
-    const proceeds = this.netProceeds(p.sizeShares, sellPrice);
-    this.engine.state.paperBalance += proceeds;
-    p.restingProceeds = (p.restingProceeds ?? 0) + proceeds;
-    p.oppSold = true;
-    const oppSide: 'up' | 'down' = p.mainSide === 'up' ? 'down' : 'up';
-    this.engine.broadcastTrade(oppSide, 'sell', sellPrice, label);
-    this.engine.log('strategy', `Paper opp ${oppSide.toUpperCase()} sold @ ${sellPrice.toFixed(4)} [${label}]`);
-    if (p.mainExit !== null) this.realizePaperClose(p, 0, 0);
-    else this.engine.broadcastStrategyState();
-  }
-
-  /** emergency-opp take-profit: opp bid RISES to hedgeEmergencyOpp → sell opp. */
-  private tryFillEmergencyOppTakeProfit(): void {
-    const p = this.engine.state.pair;
-    if (p === null || p.mode !== 'paper') return;
-    if (p.oppEntryPrice === null || p.oppSold) return;   // need a held, unsold opp leg
-    if (this.engine.state.market !== null) {
-      const tRemaining = this.engine.state.market.endTs - Date.now() / 1000;
-      if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;   // hold-to-resolution
-    }
-    const oppBids = p.mainSide === 'up' ? this.engine.state.downBids : this.engine.state.upBids;
-    if (oppBids.size === 0) return;
-    let bestOppBid = -Infinity; for (const k of oppBids.keys()) if (k > bestOppBid) bestOppBid = k;
-    const sellLimit = STRAT_CFG.hedgeEmergencyOpp / 100;
-    if (bestOppBid < sellLimit) return;   // fills only when opp bid has RISEN to the limit
-    this.sellOppLeg(p, sellLimit, 'opp-exit');
   }
 
   /**
@@ -233,20 +204,13 @@ export class PaperExecutor implements IExecutor {
       const maxKey = (m: Map<number, number>) => { let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r; };
 
       if (a.reason === 'emergency') {
-        if (p.mainExit !== null) return;   // already stopped
+        // Unhedged main stop-loss only — checkExits never dispatches 'emergency'
+        // once hedged.
+        if (p.mainExit !== null || p.oppEntryPrice !== null) return;
         const mainBids = p.mainSide === 'up' ? this.engine.state.upBids : this.engine.state.downBids;
         const bestBid = mainBids.size > 0 ? maxKey(mainBids) : (STRAT_CFG.unhedgedEmergencyMain / 100);
         const sellPrice = clamp(bestBid, 0.01, 0.99);
         this.sellMainLeg(p, sellPrice, 'emergency');
-        return;
-      }
-
-      if (a.reason === 'oppStop') {
-        if (p.oppEntryPrice === null || p.oppSold) return;
-        const oppBids = p.mainSide === 'up' ? this.engine.state.downBids : this.engine.state.upBids;
-        const bestBid = oppBids.size > 0 ? maxKey(oppBids) : (STRAT_CFG.oppStopFloor / 100);
-        const sellPrice = clamp(bestBid, 0.01, 0.99);
-        this.sellOppLeg(p, sellPrice, 'opp-exit');
         return;
       }
 
