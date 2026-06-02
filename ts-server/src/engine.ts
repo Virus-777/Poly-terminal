@@ -509,49 +509,29 @@ export class BotEngine {
     const tRemaining = s.market.endTs - Date.now() / 1000;
     const p = s.pair;
 
-    // ── Real pairs: resting-limit model ──────────────────────────────────────
-    // No reactive bid-based dispatch — the resting GTC SELLs fill passively.
-    // In the final holdFinalSeconds, cancel them once so the position rides to
+    // Once hedged (both legs held), the hedge is locked in — sell nothing until
     // resolution.
-    if (p.mode === 'real') {
-      if (tRemaining <= STRAT_CFG.holdFinalSeconds && !p.holdFinalCancelled) {
-        p.holdFinalCancelled = true;
-        void this.realExecutor.cancelRestingSells?.(p);
-      }
-      return;
-    }
+    if (p.oppEntryPrice !== null) return;
 
-    // ── Paper pairs: reactive dispatch (unchanged) ───────────────────────────
-    // Hold-to-resolution gate: inside the last N seconds, don't sell anything.
+    // Unhedged: hold-to-resolution gate, then the emergency-main stop-loss. The
+    // exposed main leg is sold if its bid drops to unhedgedEmergencyMain AND BTC
+    // has crossed back through target the wrong way (thesis reversed).
     if (tRemaining <= STRAT_CFG.holdFinalSeconds) return;
-
-    const maxKey = (m: Map<number, number>) => {
-      let r = -Infinity; for (const k of m.keys()) if (k > r) r = k; return r;
-    };
 
     const mainBids = p.mainSide === 'up' ? s.upBids : s.downBids;
     if (mainBids.size === 0) return;
+    let bestMainBid = -Infinity;
+    for (const k of mainBids.keys()) if (k > bestMainBid) bestMainBid = k;
 
-    const bestMainBid = maxKey(mainBids);
-    const sellMainLimit = p.mainEntryPrice + STRAT_CFG.hedgeDeltaMain / 100;
-    const emergencyMain = STRAT_CFG.hedgeEmergencyMain / 100;
-
-    const btc = s.btcPrice;
-    const target = s.targetPrice;
+    const threshold = STRAT_CFG.unhedgedEmergencyMain / 100;
     const buffer = STRAT_CFG.emergencyReversalBuffer;
+    const target = s.targetPrice;
+    const btc = s.btcPrice;
     const thesisReversed = target > 0 && (
       (p.mainSide === 'up' && btc < target - buffer) ||
       (p.mainSide === 'down' && btc > target + buffer)
     );
-
-    const oppHeld = p.oppEntryPrice !== null;
-    const emergencyThreshold = oppHeld
-      ? emergencyMain
-      : STRAT_CFG.unhedgedEmergencyMain / 100;
-
-    if (bestMainBid >= sellMainLimit) {
-      void this.applyAction({ kind: 'SellPair', reason: 'profit' });
-    } else if (bestMainBid <= emergencyThreshold && thesisReversed) {
+    if (bestMainBid <= threshold && thesisReversed) {
       void this.applyAction({ kind: 'SellPair', reason: 'emergency' });
     }
   }

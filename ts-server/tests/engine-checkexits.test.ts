@@ -28,21 +28,7 @@ describe('checkExits — real mode', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it('cancels resting sells once inside hold-final window', () => {
-    const e = engineWithMarket(STRAT_CFG.holdFinalSeconds - 5);   // inside hold-final
-    e.clob = {} as any;
-    const cancel = vi.fn(async () => {});
-    e.realExecutor = { cancelRestingSells: cancel } as any;
-    e.state.pair = {
-      mainSide: 'up', mainEntryPrice: 0.55, oppEntryPrice: 0.30, sizeShares: 9,
-      entryTs: 0, trigger: 'strat_a', mainExit: null, mode: 'real',
-      mainEmergencyOrderID: 'em-1', emergencyOppOrderID: 'eo-1',
-    };
-    (e as any).checkExits();
-    (e as any).checkExits();   // second call must NOT cancel again
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(e.state.pair!.holdFinalCancelled).toBe(true);
-  });
+
 });
 
 describe('checkExits — paper mode unchanged', () => {

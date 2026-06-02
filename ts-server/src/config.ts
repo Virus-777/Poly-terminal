@@ -163,7 +163,7 @@ export const STRAT_META: Record<keyof StratCfg, StratFieldMeta> = {
   hedgeEmergencyOpp:       { label: 'Emergency opp sell',      section: 'Emergency',    unit: '¢', kind: 'number', description: 'Post-emergency opp pending-sell limit (when opp was already held).' },
   emergencyReversalBuffer: { label: 'Reversal buffer',         section: 'Emergency',    unit: '$', kind: 'number', description: 'Emergency fires only when BTC crossed target the wrong way by ≥ this many dollars. 0 = any crossing.' },
   holdFinalSeconds:        { label: 'Hold-to-resolution',      section: 'Risk',         unit: 's', kind: 'number', description: 'Inside the last N seconds of a window, suppress all sells. Let resolution decide.' },
-  unhedgedEmergencyMain:   { label: 'Unhedged emergency',      section: 'Risk',         unit: '¢', kind: 'number', description: 'Emergency main-sell threshold when opp leg was never bought. Wider safety net (catastrophic-drop floor) vs the hedged 52¢.' },
+  unhedgedEmergencyMain:   { label: 'Unhedged emergency',      section: 'Risk',         unit: '¢', kind: 'number', description: 'Emergency main-sell threshold when opp leg was never bought (unhedged stop-loss). Once hedged, the bot holds to resolution.' },
   profitCooldownSeconds:   { label: 'Profit cooldown',         section: 'Risk',         unit: 's', kind: 'number', description: 'After every profit exit, block new BuyPair entries for this many seconds (prevents whipsaw re-entry).' },
 };
 
