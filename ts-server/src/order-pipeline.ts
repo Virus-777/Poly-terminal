@@ -2,10 +2,11 @@ import type { ClobClient, SignedOrder } from '@polymarket/clob-client-v2';
 import { OrderType, Side } from '@polymarket/clob-client-v2';
 
 /**
- * Intents the pipeline caches. Each lifecycle event of a real-mode pair
- * may pre-sign one of these and replay it via getSigned() at fire-time.
+ * Intents the pipeline caches. Only the opp BUY is pre-signed/cached in the
+ * current model (the main FAK is signed+posted inline; the unhedged main
+ * stop-loss is a reactive FAK).
  */
-export type PipelineIntent = 'opp' | 'profitMain' | 'profitOpp' | 'emergencyOpp' | 'emergencyMain';
+export type PipelineIntent = 'opp';
 
 /**
  * Pre-sign cache. createOrder / createMarketOrder calls go through here so
@@ -25,8 +26,6 @@ export class OrderPipeline {
     amount: number;
     /** worst-price cap (slippage protection) */
     price: number;
-    /** when set, cache the signed order under this intent for later replay */
-    intent?: PipelineIntent;
   }): Promise<SignedOrder> {
     const userOrder = {
       tokenID: args.tokenID,
@@ -35,9 +34,7 @@ export class OrderPipeline {
       side: args.side === 'BUY' ? Side.BUY : Side.SELL,
       orderType: OrderType.FAK,
     };
-    const signed = await this.clob.createMarketOrder(userOrder as any, undefined);
-    if (args.intent) this.cache.set(args.intent, signed);
-    return signed;
+    return await this.clob.createMarketOrder(userOrder as any, undefined);
   }
 
   async signLimit(
